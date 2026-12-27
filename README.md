@@ -183,10 +183,73 @@ cargo build --release --locked
 
 ## Packaging
 
-The release workflow builds an AppImage and an RPM. Both contain the GUI and
-`castor-helper`.
+Castor has two complementary package paths:
 
-### RPM (recommended for system updates)
+- **COPR source RPM** for normal Fedora/Sirius OS installs and BlueBuild. The
+  COPR package is named `sirius-os-software`; the executable remains `castor`.
+- **GitHub releases** for the AppImage, plus a direct prebuilt RPM for offline
+  installs.
+
+### RPM via COPR (recommended for system updates)
+
+The canonical RPM spec is `packaging/sirius-os-software.spec`. It builds the
+GUI and helper from source using a vendored Cargo tree, so COPR can build it
+without network access. It installs the service, branded Polkit policy, D-Bus
+policy and activation file, D-Bus-activated systemd unit, desktop entry,
+icons, and AppStream metadata.
+
+Enable the repository and install:
+
+```bash
+sudo curl -Lo /etc/yum.repos.d/_copr_jonathonp3-sirius-os.repo \
+  "https://copr.fedorainfracloud.org/coprs/jonathonp3/sirius-os/repo/fedora-$(rpm -E %fedora)/jonathonp3-sirius-os-fedora-$(rpm -E %fedora).repo"
+sudo rpm-ostree install sirius-os-software
+```
+
+For a BlueBuild recipe, add the same COPR repository and package:
+
+```yaml
+- type: dnf
+  repos:
+    files:
+      - https://copr.fedorainfracloud.org/coprs/jonathonp3/sirius-os/repo/fedora-%OS_VERSION%/jonathonp3-sirius-os-fedora-%OS_VERSION%.repo
+  install:
+    packages:
+      - sirius-os-software
+```
+
+The source-RPM pipeline mirrors the working DeepSeek Harness COPR pipeline.
+`.github/workflows/copr.yml` runs on `v*` tags and manual dispatch, builds an
+SRPM with `scripts/build-srpm.sh`, verifies the tag matches `Cargo.toml`, and
+submits it to the `jonathonp3/sirius-os` COPR project. A tag build also creates
+a draft GitHub release and uploads the SRPM there. Packaging-only builds can be
+triggered with:
+
+```bash
+gh workflow run copr.yml -R jonathonp3/sirius-os-software --ref main
+```
+
+Build the SRPM locally (requires `git`, `cargo`, `rpm-build`, and
+`rpmdevtools`):
+
+```bash
+make srpm
+```
+
+After installation, invoking an update action starts
+`castor-helper.service` on demand. Useful checks:
+
+```bash
+systemctl status castor-helper.service
+busctl --system introspect org.siriusos.Castor.Helper /org/siriusos/Castor/Helper
+pkaction --action-id org.siriusos.Castor.manage-updates --verbose
+```
+
+### Direct RPM artifact (offline)
+
+The latest GitHub release also carries a prebuilt `castor-*.rpm` built by
+`cargo-generate-rpm` for offline installs and local testing. It is not the
+COPR path.
 
 The RPM installs the helper, branded Polkit policy, D-Bus policy and activation
 file, and the D-Bus-activated systemd unit. On Fedora Silverblue / Sirius OS:
@@ -223,8 +286,10 @@ metadata. It does not install system Polkit/D-Bus files and therefore uses the
 
 - `.github/workflows/ci.yml` runs tests and a debug build.
 - `.github/workflows/castor-release.yml` builds the AppImage on Ubuntu and the
-  RPM in a Fedora 45 container, checksums them, and publishes them to the
-  `latest` GitHub release.
+  direct RPM in a Fedora 45 container, checksums them, and publishes them to
+  the `latest` GitHub release.
+- `.github/workflows/copr.yml` builds the source RPM, submits it to COPR, and
+  attaches the SRPM to a draft release when a version tag is pushed.
 
 ## Live verification
 
@@ -288,5 +353,6 @@ detection: 10 tests total.
 
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
+- COPR package: `sirius-os-software`
 - Version: `0.3.0`
 - License: MIT
