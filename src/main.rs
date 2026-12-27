@@ -81,6 +81,7 @@ struct Ui {
     update_spinner: gtk::Spinner,
     update_action_button: gtk::Button,
     updates_banner: adw::Banner,
+    stage_progress_dialog: RefCell<Option<adw::MessageDialog>>,
     auto_policy_row: adw::ComboRow,
     auto_timer_row: adw::ActionRow,
     update_available: Cell<bool>,
@@ -208,7 +209,7 @@ fn timer_state_label(timer: &str) -> String {
 
 fn deployment_state(deployments: &[Deployment]) -> &'static str {
     if deployments.iter().any(|deployment| deployment.staged) {
-        "Update staged — restart required"
+        "Update staged — applies on next start"
     } else if deployments.iter().any(|deployment| deployment.booted) {
         "Booted deployment"
     } else {
@@ -231,7 +232,7 @@ impl Ui {
         // Updates page
         let updates_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let updates_preferences = adw::PreferencesPage::new();
-        let updates_banner = adw::Banner::new("Restart to finish updating");
+        let updates_banner = adw::Banner::new("Update staged — applies on next start");
         updates_banner.set_button_label(Some("Restart & Update"));
         updates_banner.set_revealed(false);
         updates_page.append(&updates_banner);
@@ -470,6 +471,7 @@ impl Ui {
             update_spinner,
             update_action_button,
             updates_banner,
+            stage_progress_dialog: RefCell::new(None),
             auto_policy_row,
             auto_timer_row,
             update_available: Cell::new(false),
@@ -625,7 +627,7 @@ impl Ui {
         });
     }
 
-    fn handle_event(&self, event: Event) {
+    fn handle_event(self: &Rc<Self>, event: Event) {
         match event {
             Event::Inventory(inventory) => self.apply_inventory(inventory),
             Event::Update(result) => self.apply_update(result),
@@ -658,7 +660,7 @@ impl Ui {
                 if self.staged_update.get() {
                     self.update_status_row.set_title("System update");
                     self.update_status_row
-                        .set_subtitle("Update staged — restart required");
+                        .set_subtitle("Update staged — applies on next start");
                 } else {
                     self.update_status_row.set_title("Update available");
                     self.update_status_row.set_subtitle(&subtitle);
@@ -669,7 +671,7 @@ impl Ui {
                 if self.staged_update.get() {
                     self.update_status_row.set_title("System update");
                     self.update_status_row
-                        .set_subtitle("Update staged — restart required");
+                        .set_subtitle("Update staged — applies on next start");
                 } else {
                     self.update_status_row.set_title("Status");
                     self.update_status_row.set_subtitle("Up to date");
@@ -702,7 +704,7 @@ impl Ui {
         confirm_action(
             &self.window,
             "Download and stage update?",
-            "Castor will request administrator authentication, download the available image update, and stage it for the next restart. You will choose when to restart.",
+            "Castor will request administrator authentication, download the available image update, and stage it. The update applies the next time the computer starts, whether you restart or power off. You will choose when to restart.",
             "Download & Stage",
             "stage-update",
             adw::ResponseAppearance::Suggested,
@@ -712,6 +714,7 @@ impl Ui {
                         OperationKind::StageUpdate,
                         vec!["stage-update".to_string()],
                     );
+                    ui.show_stage_progress_dialog();
                 }
             },
             || {},
@@ -832,9 +835,10 @@ impl Ui {
         });
     }
 
-    fn finish_operation(&self, operation: OperationKind, result: Result<(), String>) {
+    fn finish_operation(self: &Rc<Self>, operation: OperationKind, result: Result<(), String>) {
         self.operation_busy.set(false);
         self.auto_policy_row.set_sensitive(true);
+        self.close_stage_progress_dialog();
 
         match &operation {
             OperationKind::StageUpdate | OperationKind::Reboot => {
@@ -855,9 +859,10 @@ impl Ui {
                     self.updates_banner.set_revealed(true);
                     self.update_status_row.set_title("System update");
                     self.update_status_row
-                        .set_subtitle("Update staged — restart required");
+                        .set_subtitle("Update staged — applies on next start");
                     self.refresh_update_action_button();
                     self.refresh();
+                    self.show_stage_ready_dialog();
                 }
                 OperationKind::Reboot => {}
                 OperationKind::SetAutoPolicy(policy) => {
@@ -878,6 +883,75 @@ impl Ui {
                 show_error(&self.window, "System update failed", &error);
             }
         }
+    }
+
+    fn show_stage_progress_dialog(self: &Rc<Self>) {
+        if self.stage_progress_dialog.borrow().is_some() {
+            return;
+        }
+
+        let dialog = adw::MessageDialog::new(
+            Some(&self.window),
+            Some("Update in progress"),
+            Some(
+                "Castor is downloading and staging the system update. This can take several minutes. Keep the computer on until it finishes. Other applications can keep running.",
+            ),
+        );
+        dialog.set_modal(true);
+        let spinner = gtk::Spinner::new();
+        spinner.set_spinning(true);
+        spinner.set_size_request(24, 24);
+        spinner.set_halign(gtk::Align::Center);
+        spinner.set_margin_top(12);
+        dialog.set_extra_child(Some(&spinner));
+        dialog.add_response("hide", "Hide");
+        dialog.set_close_response("hide");
+        dialog.set_default_response(Some("hide"));
+
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(None, move |dialog: &adw::MessageDialog, _| {
+            dialog.close();
+            if let Some(ui) = weak.upgrade() {
+                ui.stage_progress_dialog.replace(None);
+            }
+        });
+        dialog.present();
+        self.stage_progress_dialog.replace(Some(dialog));
+    }
+
+    fn close_stage_progress_dialog(&self) {
+        if let Some(dialog) = self.stage_progress_dialog.borrow_mut().take() {
+            dialog.close();
+        }
+    }
+
+    fn show_stage_ready_dialog(self: &Rc<Self>) {
+        let dialog = adw::MessageDialog::new(
+            Some(&self.window),
+            Some("Update ready"),
+            Some(
+                "The update is downloaded and staged. Restart now, or shut down normally when you are done; the update will be applied the next time the computer starts. Save your work before restarting.",
+            ),
+        );
+        dialog.set_modal(true);
+        dialog.add_response("later", "Later");
+        dialog.add_response("restart", "Restart & Update");
+        dialog.set_response_appearance("restart", adw::ResponseAppearance::Suggested);
+        dialog.set_close_response("later");
+        dialog.set_default_response(Some("later"));
+
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(None, move |dialog: &adw::MessageDialog, response| {
+            dialog.close();
+            if response != "restart" {
+                return;
+            }
+            if let Some(ui) = weak.upgrade() {
+                ui.start_operation(OperationKind::Reboot, vec!["reboot".to_string()]);
+            }
+        });
+        self.window.present();
+        dialog.present();
     }
 
     fn apply_inventory(&self, inventory: Inventory) {
@@ -911,7 +985,7 @@ impl Ui {
             if !self.checking.get() {
                 self.update_status_row.set_title("System update");
                 self.update_status_row
-                    .set_subtitle("Update staged — restart required");
+                    .set_subtitle("Update staged — applies on next start");
             }
         }
 
@@ -1223,12 +1297,12 @@ fn confirm_action(
 
     let confirm_id = action_id.to_string();
     dialog.connect_response(None, move |dialog, response| {
+        dialog.close();
         if response == confirm_id {
             on_confirm();
         } else {
             on_cancel();
         }
-        dialog.close();
     });
     dialog.present();
 }

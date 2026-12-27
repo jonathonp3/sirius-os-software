@@ -21,6 +21,12 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-software</url>
   <releases>
+    <release version="0.4.0" date="2026-12-28">
+      <description>
+        <p>Adds an Update in progress dialog with a Hide action and an Update ready dialog for staged updates. Restart &amp; Update now performs the restart directly; normal shutdown or a later restart applies the update on the next start.</p>
+        <p>Clarifies that staged updates apply at the next start, whether the computer restarts or powers off.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-27">
       <description>
         <p>Adds Download &amp; Stage and Restart &amp; Update actions, an automatic-upgrade policy selector, a root D-Bus helper service with branded Polkit authorization, and desktop/RPM/AppImage packaging.</p>

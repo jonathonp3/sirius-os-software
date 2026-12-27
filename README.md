@@ -26,7 +26,13 @@ More live host captures are in `screenshots/`: `flatpaks.png`,
 - Download size and layer count when the check reports an update
 - **Download & Stage** button for the available update, with confirmation and
   administrator authentication
+- **Update in progress** dialog with a Hide action while downloading and
+  staging
+- **Update ready** dialog after staging, with Later and a definitive
+  **Restart & Update**
 - Staged-update banner with **Restart & Update**
+- Staged-update wording makes clear that a normal shutdown or later restart
+  applies the update on the next start
 - Automatic-upgrade policy selector: Off, Check only, Download and stage, or
   Download, stage, and reboot
 - Automatic-reboot policy requires an explicit destructive-action confirmation
@@ -354,5 +360,5 @@ detection: 10 tests total.
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
 - COPR package: `sirius-os-software`
-- Version: `0.3.0`
+- Version: `0.4.0`
 - License: MIT

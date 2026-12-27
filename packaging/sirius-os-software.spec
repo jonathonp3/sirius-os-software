@@ -108,7 +108,13 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %doc README.md
 
 %changelog
-* Sun Dec 27 2026 Jonathon P <jonathon@sirius-os> - %{version}-1
+* Mon Dec 28 2026 Jonathon P <jonathon@sirius-os> - 0.4.0-1
+- Add Update in progress and Update ready dialogs for system updates.
+- Make Update ready's Restart & Update perform the definitive restart.
+- Clarify that staged updates apply on the next start, including after a
+  normal shutdown.
+
+* Sun Dec 27 2026 Jonathon P <jonathon@sirius-os> - 0.3.0-1
 - Initial COPR package. Builds Castor from source with vendored Cargo
   dependencies for Fedora 44 and 45.
 - Includes the update helper, branded Polkit policy, D-Bus activation,
