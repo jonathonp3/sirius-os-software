@@ -1,6 +1,8 @@
 mod backend;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
@@ -27,6 +29,13 @@ const PAGE_ICONS: [&str; 5] = [
     "application-x-executable-symbolic",
     "drive-harddisk-symbolic",
 ];
+const POLICY_VALUES: [&str; 4] = ["none", "check", "stage", "apply"];
+const POLICY_LABELS: [&str; 4] = [
+    "Off",
+    "Check for updates only",
+    "Download and stage",
+    "Download, stage, and reboot",
+];
 
 thread_local! {
     static CURRENT_UI: RefCell<Option<Rc<Ui>>> = const { RefCell::new(None) };
@@ -35,6 +44,17 @@ thread_local! {
 enum Event {
     Inventory(Inventory),
     Update(Result<UpdateCheck, String>),
+    OperationFinished {
+        operation: OperationKind,
+        result: Result<(), String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OperationKind {
+    StageUpdate,
+    Reboot,
+    SetAutoPolicy(String),
 }
 
 struct PackageRow {
@@ -54,7 +74,17 @@ struct Ui {
     update_state_row: adw::ActionRow,
     update_status_row: adw::ActionRow,
     update_spinner: gtk::Spinner,
-    auto_update_row: adw::ActionRow,
+    update_action_button: gtk::Button,
+    updates_banner: adw::Banner,
+    auto_policy_row: adw::ComboRow,
+    auto_timer_row: adw::ActionRow,
+    update_available: Cell<bool>,
+    staged_update: Cell<bool>,
+    operation_busy: Cell<bool>,
+    checking: Cell<bool>,
+    suppress_policy_change: Cell<bool>,
+    current_policy: RefCell<String>,
+    current_timer: RefCell<String>,
 
     image_ref_row: adw::ActionRow,
     image_version_row: adw::ActionRow,
@@ -149,6 +179,28 @@ fn automatic_update_subtitle(policy: &str, timer: &str) -> String {
     }
 }
 
+fn policy_index(policy: &str) -> u32 {
+    POLICY_VALUES
+        .iter()
+        .position(|candidate| *candidate == policy)
+        .unwrap_or(0) as u32
+}
+
+fn policy_from_index(index: u32) -> Option<&'static str> {
+    POLICY_VALUES.get(index as usize).copied()
+}
+
+fn timer_state_label(timer: &str) -> String {
+    match timer {
+        "enabled" => "Enabled".to_string(),
+        "disabled" => "Disabled".to_string(),
+        "static" => "Static".to_string(),
+        "masked" => "Masked".to_string(),
+        "unknown" => "Unknown".to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn deployment_state(deployments: &[Deployment]) -> &'static str {
     if deployments.iter().any(|deployment| deployment.staged) {
         "Update staged — restart required"
@@ -172,7 +224,14 @@ impl Ui {
         let (sender, receiver) = mpsc::channel::<Event>();
 
         // Updates page
-        let updates_page = adw::PreferencesPage::new();
+        let updates_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let updates_preferences = adw::PreferencesPage::new();
+        let updates_banner = adw::Banner::new("Restart to finish updating");
+        updates_banner.set_button_label(Some("Restart & Update"));
+        updates_banner.set_revealed(false);
+        updates_page.append(&updates_banner);
+        updates_page.append(&updates_preferences);
+        updates_preferences.set_vexpand(true);
 
         let image_group = adw::PreferencesGroup::new();
         image_group.set_title("System image");
@@ -185,30 +244,43 @@ impl Ui {
         image_group.add(&update_image_row);
         image_group.add(&update_version_row);
         image_group.add(&update_state_row);
-        updates_page.add(&image_group);
+        updates_preferences.add(&image_group);
 
         let update_group = adw::PreferencesGroup::new();
         update_group.set_title("System update");
         update_group.set_description(Some(
-            "A check only reads available update metadata; it does not download or install.",
+            "Checking only reads metadata. Downloading and staging requires administrator authentication.",
         ));
         let update_status_row = action_row("Status", "Checking for updates…");
         let update_spinner = gtk::Spinner::new();
         update_spinner.set_valign(gtk::Align::Center);
         update_spinner.set_size_request(16, 16);
         update_spinner.set_visible(false);
+        let update_action_button = gtk::Button::with_label("Download & Stage");
+        update_action_button.add_css_class("suggested-action");
+        update_action_button.set_valign(gtk::Align::Center);
+        update_action_button.set_visible(false);
+        update_action_button.set_tooltip_text(Some("Download and stage the available update"));
         update_status_row.add_suffix(&update_spinner);
+        update_status_row.add_suffix(&update_action_button);
         update_group.add(&update_status_row);
-        updates_page.add(&update_group);
+        updates_preferences.add(&update_group);
 
         let automatic_group = adw::PreferencesGroup::new();
         automatic_group.set_title("Automatic upgrades");
         automatic_group.set_description(Some(
-            "Configured by rpm-ostreed. This prototype only displays the current policy.",
+            "Changes require administrator authentication and are applied to rpm-ostreed.",
         ));
-        let auto_update_row = action_row("Current policy", "Loading…");
-        automatic_group.add(&auto_update_row);
-        updates_page.add(&automatic_group);
+        let policy_model = gtk::StringList::new(&POLICY_LABELS);
+        let auto_policy_row = adw::ComboRow::new();
+        auto_policy_row.set_title("Policy");
+        auto_policy_row.set_model(Some(&policy_model));
+        auto_policy_row.set_selected(0);
+        auto_policy_row.set_sensitive(false);
+        let auto_timer_row = action_row("Timer", "Loading…");
+        automatic_group.add(&auto_policy_row);
+        automatic_group.add(&auto_timer_row);
+        updates_preferences.add(&automatic_group);
 
         // Installed page
         let installed_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -391,7 +463,17 @@ impl Ui {
             update_state_row,
             update_status_row,
             update_spinner,
-            auto_update_row,
+            update_action_button,
+            updates_banner,
+            auto_policy_row,
+            auto_timer_row,
+            update_available: Cell::new(false),
+            staged_update: Cell::new(false),
+            operation_busy: Cell::new(false),
+            checking: Cell::new(false),
+            suppress_policy_change: Cell::new(false),
+            current_policy: RefCell::new("none".to_string()),
+            current_timer: RefCell::new("unknown".to_string()),
             image_ref_row,
             image_version_row,
             image_digest_row,
@@ -439,6 +521,27 @@ impl Ui {
         self.package_search.connect_search_changed(move |_| {
             if let Some(ui) = weak.upgrade() {
                 ui.apply_package_filter();
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        self.update_action_button.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.prompt_stage_update();
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        self.updates_banner.connect_button_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.prompt_reboot();
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        self.auto_policy_row.connect_selected_notify(move |row| {
+            if let Some(ui) = weak.upgrade() {
+                ui.handle_policy_selection(row.selected());
             }
         });
 
@@ -494,6 +597,13 @@ impl Ui {
     }
 
     fn refresh(&self) {
+        if self.operation_busy.get() {
+            return;
+        }
+
+        self.checking.set(true);
+        self.update_available.set(false);
+        self.refresh_update_action_button();
         self.update_status_row.set_title("Status");
         self.update_status_row.set_subtitle("Checking for updates…");
         self.update_spinner.set_visible(true);
@@ -514,15 +624,20 @@ impl Ui {
         match event {
             Event::Inventory(inventory) => self.apply_inventory(inventory),
             Event::Update(result) => self.apply_update(result),
+            Event::OperationFinished { operation, result } => {
+                self.finish_operation(operation, result);
+            }
         }
     }
 
     fn apply_update(&self, result: Result<UpdateCheck, String>) {
+        self.checking.set(false);
         self.update_spinner.set_spinning(false);
         self.update_spinner.set_visible(false);
 
         match result {
             Ok(check) if check.available => {
+                self.update_available.set(!self.staged_update.get());
                 let mut details = Vec::new();
                 if let Some(size) = check.size {
                     details.push(format!("Download size {size}"));
@@ -535,17 +650,229 @@ impl Ui {
                 } else {
                     details.join(" · ")
                 };
-                self.update_status_row.set_title("Update available");
-                self.update_status_row.set_subtitle(&subtitle);
+                if self.staged_update.get() {
+                    self.update_status_row.set_title("System update");
+                    self.update_status_row
+                        .set_subtitle("Update staged — restart required");
+                } else {
+                    self.update_status_row.set_title("Update available");
+                    self.update_status_row.set_subtitle(&subtitle);
+                }
             }
             Ok(_) => {
-                self.update_status_row.set_title("Status");
-                self.update_status_row.set_subtitle("Up to date");
+                self.update_available.set(false);
+                if self.staged_update.get() {
+                    self.update_status_row.set_title("System update");
+                    self.update_status_row
+                        .set_subtitle("Update staged — restart required");
+                } else {
+                    self.update_status_row.set_title("Status");
+                    self.update_status_row.set_subtitle("Up to date");
+                }
             }
             Err(error) => {
+                self.update_available.set(false);
                 self.update_status_row.set_title("Status");
                 self.update_status_row
                     .set_subtitle(&format!("Could not check for updates: {error}"));
+            }
+        }
+        self.refresh_update_action_button();
+    }
+
+    fn refresh_update_action_button(&self) {
+        let visible = self.update_available.get()
+            && !self.staged_update.get()
+            && !self.operation_busy.get()
+            && !self.checking.get();
+        self.update_action_button.set_visible(visible);
+    }
+
+    fn prompt_stage_update(self: &Rc<Self>) {
+        if self.operation_busy.get() || !self.update_available.get() || self.staged_update.get() {
+            return;
+        }
+
+        let weak = Rc::downgrade(self);
+        confirm_action(
+            &self.window,
+            "Download and stage update?",
+            "Castor will request administrator authentication, download the available image update, and stage it for the next restart. You will choose when to restart.",
+            "Download & Stage",
+            "stage-update",
+            adw::ResponseAppearance::Suggested,
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.start_operation(
+                        OperationKind::StageUpdate,
+                        vec!["stage-update".to_string()],
+                    );
+                }
+            },
+            || {},
+        );
+    }
+
+    fn prompt_reboot(self: &Rc<Self>) {
+        if self.operation_busy.get() || !self.staged_update.get() {
+            return;
+        }
+
+        let weak = Rc::downgrade(self);
+        confirm_action(
+            &self.window,
+            "Restart and update?",
+            "Restarting now will apply the staged system update. Save your work before continuing.",
+            "Restart & Update",
+            "restart-update",
+            adw::ResponseAppearance::Destructive,
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.start_operation(OperationKind::Reboot, vec!["reboot".to_string()]);
+                }
+            },
+            || {},
+        );
+    }
+
+    fn handle_policy_selection(self: &Rc<Self>, selected: u32) {
+        if self.suppress_policy_change.get() || self.operation_busy.get() {
+            return;
+        }
+        let Some(policy) = policy_from_index(selected) else {
+            self.reset_policy_row();
+            return;
+        };
+        if *self.current_policy.borrow() == policy {
+            return;
+        }
+
+        if policy == "apply" {
+            let weak = Rc::downgrade(self);
+            let cancel_weak = Rc::downgrade(self);
+            confirm_action(
+                &self.window,
+                "Enable automatic reboots?",
+                "With this policy, rpm-ostreed downloads and stages updates and restarts automatically. Unsaved work may be lost during a scheduled restart.",
+                "Enable Automatic Reboots",
+                "enable-apply",
+                adw::ResponseAppearance::Destructive,
+                move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.start_operation(
+                            OperationKind::SetAutoPolicy("apply".to_string()),
+                            vec!["set-auto-policy".to_string(), "apply".to_string()],
+                        );
+                    }
+                },
+                move || {
+                    if let Some(ui) = cancel_weak.upgrade() {
+                        ui.reset_policy_row();
+                    }
+                },
+            );
+            return;
+        }
+
+        let policy = policy.to_string();
+        self.start_operation(
+            OperationKind::SetAutoPolicy(policy.clone()),
+            vec!["set-auto-policy".to_string(), policy],
+        );
+    }
+
+    fn reset_policy_row(&self) {
+        self.suppress_policy_change.set(true);
+        let policy = self.current_policy.borrow().clone();
+        self.auto_policy_row.set_selected(policy_index(&policy));
+        self.suppress_policy_change.set(false);
+        self.auto_policy_row
+            .set_sensitive(!self.operation_busy.get());
+    }
+
+    fn start_operation(&self, operation: OperationKind, arguments: Vec<String>) {
+        if self.operation_busy.replace(true) {
+            return;
+        }
+
+        self.auto_policy_row.set_sensitive(false);
+        self.refresh_update_action_button();
+
+        match &operation {
+            OperationKind::StageUpdate => {
+                self.update_status_row.set_title("System update");
+                self.update_status_row
+                    .set_subtitle("Downloading and staging…");
+                self.update_spinner.set_visible(true);
+                self.update_spinner.set_spinning(true);
+            }
+            OperationKind::Reboot => {
+                self.update_status_row.set_title("System update");
+                self.update_status_row
+                    .set_subtitle("Restarting to apply update…");
+                self.update_spinner.set_visible(true);
+                self.update_spinner.set_spinning(true);
+            }
+            OperationKind::SetAutoPolicy(_) => {
+                self.auto_timer_row
+                    .set_subtitle("Applying automatic upgrade policy…");
+            }
+        }
+
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = match helper_path() {
+                Ok(helper) => execute_helper(&helper, &arguments),
+                Err(error) => Err(error),
+            };
+            let _ = sender.send(Event::OperationFinished { operation, result });
+        });
+    }
+
+    fn finish_operation(&self, operation: OperationKind, result: Result<(), String>) {
+        self.operation_busy.set(false);
+        self.auto_policy_row.set_sensitive(true);
+
+        match &operation {
+            OperationKind::StageUpdate | OperationKind::Reboot => {
+                self.update_spinner.set_spinning(false);
+                self.update_spinner.set_visible(false);
+            }
+            OperationKind::SetAutoPolicy(_) => {
+                self.auto_timer_row
+                    .set_subtitle(&timer_state_label(&self.current_timer.borrow()));
+            }
+        }
+
+        match result {
+            Ok(()) => match operation {
+                OperationKind::StageUpdate => {
+                    self.staged_update.set(true);
+                    self.update_available.set(false);
+                    self.updates_banner.set_revealed(true);
+                    self.update_status_row.set_title("System update");
+                    self.update_status_row
+                        .set_subtitle("Update staged — restart required");
+                    self.refresh_update_action_button();
+                    self.refresh();
+                }
+                OperationKind::Reboot => {}
+                OperationKind::SetAutoPolicy(policy) => {
+                    self.current_policy.replace(policy);
+                    self.refresh();
+                }
+            },
+            Err(error) => {
+                match &operation {
+                    OperationKind::SetAutoPolicy(_) => {
+                        self.reset_policy_row();
+                    }
+                    OperationKind::StageUpdate | OperationKind::Reboot => {
+                        self.refresh();
+                    }
+                }
+                self.refresh_update_action_button();
+                show_error(&self.window, "System update failed", &error);
             }
         }
     }
@@ -570,6 +897,33 @@ impl Ui {
         let state = deployment_state(&inventory.deployments);
         let automatic =
             automatic_update_subtitle(&inventory.auto_update_policy, &inventory.auto_update_timer);
+        let staged = inventory
+            .deployments
+            .iter()
+            .any(|deployment| deployment.staged);
+        self.staged_update.set(staged);
+        self.updates_banner.set_revealed(staged);
+        if staged {
+            self.update_available.set(false);
+            if !self.checking.get() {
+                self.update_status_row.set_title("System update");
+                self.update_status_row
+                    .set_subtitle("Update staged — restart required");
+            }
+        }
+
+        self.current_policy
+            .replace(inventory.auto_update_policy.clone());
+        self.current_timer
+            .replace(inventory.auto_update_timer.clone());
+        self.suppress_policy_change.set(true);
+        self.auto_policy_row
+            .set_selected(policy_index(&inventory.auto_update_policy));
+        self.suppress_policy_change.set(false);
+        self.auto_policy_row
+            .set_sensitive(!self.operation_busy.get());
+        self.auto_timer_row
+            .set_subtitle(&timer_state_label(&inventory.auto_update_timer));
 
         if let Some(error) = &inventory.image_error {
             let message = format!("Unavailable: {error}");
@@ -590,8 +944,8 @@ impl Ui {
             self.image_state_row.set_subtitle(state);
         }
 
-        self.auto_update_row.set_subtitle(&automatic);
         self.image_auto_update_row.set_subtitle(&automatic);
+        self.refresh_update_action_button();
 
         clear_group_rows(&self.deployment_group, &self.deployment_rows);
         if inventory.deployments.is_empty() {
@@ -845,6 +1199,102 @@ fn add_window_action(window: &adw::ApplicationWindow, name: &str, callback: impl
     let action = gio::SimpleAction::new(name, None);
     action.connect_activate(move |_, _| callback());
     window.add_action(&action);
+}
+
+fn confirm_action(
+    parent: &adw::ApplicationWindow,
+    heading: &str,
+    body: &str,
+    action_label: &str,
+    action_id: &str,
+    appearance: adw::ResponseAppearance,
+    on_confirm: impl Fn() + 'static,
+    on_cancel: impl Fn() + 'static,
+) {
+    let dialog = adw::MessageDialog::new(Some(parent), Some(heading), Some(body));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response(action_id, action_label);
+    dialog.set_response_appearance(action_id, appearance);
+    dialog.set_close_response("cancel");
+    dialog.set_default_response(Some("cancel"));
+
+    let confirm_id = action_id.to_string();
+    dialog.connect_response(None, move |dialog, response| {
+        if response == confirm_id {
+            on_confirm();
+        } else {
+            on_cancel();
+        }
+        dialog.close();
+    });
+    dialog.present();
+}
+
+fn show_error(parent: &adw::ApplicationWindow, heading: &str, body: &str) {
+    let dialog = adw::MessageDialog::new(Some(parent), Some(heading), Some(body));
+    dialog.add_response("close", "Close");
+    dialog.set_close_response("close");
+    dialog.set_default_response(Some("close"));
+    dialog.present();
+}
+
+fn helper_path() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("CASTOR_HELPER") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "CASTOR_HELPER points to a missing file: {}",
+            path.display()
+        ));
+    }
+
+    let mut candidates = Vec::new();
+    if let Ok(executable) = std::env::current_exe() {
+        candidates.push(executable.with_file_name("castor-helper"));
+    }
+    candidates.push(PathBuf::from("/usr/libexec/castor-helper"));
+    candidates.push(PathBuf::from("/usr/bin/castor-helper"));
+
+    for candidate in candidates {
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+
+    Err("castor-helper was not found; run `cargo build` or install the helper package".to_string())
+}
+
+fn execute_helper(helper: &Path, arguments: &[String]) -> Result<(), String> {
+    let output = Command::new("pkexec")
+        .arg(helper)
+        .args(arguments)
+        .output()
+        .map_err(|error| format!("could not run pkexec: {error}"))?;
+
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let code = output.status.code();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let detail = if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        "no error output".to_string()
+    };
+
+    let message = match code {
+        Some(126) => "Administrator authentication was canceled.".to_string(),
+        Some(127) => format!("Administrator authorization failed: {detail}"),
+        Some(code) => format!("castor-helper exited with status {code}: {detail}"),
+        None => "castor-helper was terminated by a signal".to_string(),
+    };
+    Err(message)
 }
 
 fn show_about(parent: &adw::ApplicationWindow) {

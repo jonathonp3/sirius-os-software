@@ -1,13 +1,13 @@
 # Castor — Software Management prototype
 
-**Castor** is a read-only GNOME prototype for the future Sirius OS Software
-Management app. It is a Rust GTK4/libadwaita application that reads the real
-host state from rpm-ostree, RPM, Flatpak, and Gear Lever.
+**Castor** is a GNOME prototype for the future Sirius OS Software Management
+app. It is a Rust GTK4/libadwaita application that reads the real host state
+from rpm-ostree, RPM, Flatpak, and Gear Lever.
 
-The prototype is intentionally read-only. It provides the full navigation and
-data shell so the next phase can add upgrades, package layering, repository
-management, Flatpak actions, AppImage management, and the headless agent mode
-on top of the same backend.
+Phase 2 makes the **Updates** page actionable. It can download and stage the
+available image update, restart into a staged update, and change the
+rpm-ostreed automatic-upgrade policy through a separate privileged helper.
+Package, repository, Flatpak, AppImage, and agent actions remain future work.
 
 ## Screenshots
 
@@ -25,8 +25,30 @@ More live host captures are in `screenshots/`: `flatpaks.png`,
 - Booted custom image reference, version, and deployment state
 - Real `rpm-ostree upgrade --check` availability check
 - Download size and layer count when the check reports an update
-- Current automatic-upgrade policy and `rpm-ostreed-automatic.timer` state
-- Read-only display; no upgrade, download, reboot, or policy changes
+- **Download & Stage** button for the available update, with confirmation and
+  administrator authentication
+- Staged-update banner with **Restart & Update**
+- Automatic-upgrade policy selector: Off, Check only, Download and stage, or
+  Download, stage, and reboot
+- Automatic-reboot policy requires an explicit destructive-action confirmation
+- Current `rpm-ostreed-automatic.timer` state
+
+### Update actions
+
+The GUI never runs as root. A separate non-GTK `castor-helper` binary performs
+only these operations:
+
+- `stage-update` — runs `rpm-ostree upgrade` and requires a staged deployment
+  to exist afterward
+- `reboot` — refuses unless a staged deployment is present, then runs
+  `systemctl reboot`
+- `set-auto-policy <none|check|stage|apply>` — updates
+  `/etc/rpm-ostreed.conf`, reloads rpm-ostreed, and enables or disables
+  `rpm-ostreed-automatic.timer`
+
+The helper refuses to run unless it is root. The GUI invokes it through
+`pkexec`, which provides the Polkit authentication prompt. A branded Polkit
+action/D-Bus helper service is still to be packaged.
 
 ### Installed
 
@@ -70,20 +92,18 @@ More live host captures are in `screenshots/`: `flatpaks.png`,
 
 Not implemented in this prototype:
 
-- Performing system upgrades, staging updates, or changing automatic-upgrade
-  policy
 - Installing or removing RPM packages and layered packages
 - Searching remote Fedora/RPM Fusion repositories
 - Installing or removing Flatpaks
 - Installing, removing, or updating AppImages
-- Repository management and privileged helper/polkit authorization
+- Repository management
 - Headless agent mode
-- AppImage packaging, RPM packaging, and release automation
+- AppImage packaging, RPM packaging, helper packaging, and release automation
+- A branded Polkit action/D-Bus helper service
 - A dedicated Castor application icon
 
-The current app has no write path. Its only side effects are reading host
-metadata, running `rpm-ostree upgrade --check` (network access, no deployment),
-and spawning the Gear Lever CLI in its read-only list mode.
+The only write path currently implemented is the update helper described above.
+Package, repository, Flatpak, and AppImage state remains read-only.
 
 ## Data sources
 
@@ -97,6 +117,9 @@ and spawning the Gear Lever CLI in its read-only list mode.
 | Layered package names | rpm-ostree deployment fields |
 | Flatpak applications | `flatpak list --app --columns=...` |
 | AppImages | `flatpak run --command=gearlever it.mijorus.gearlever --list-installed --json` |
+| Stage update | `castor-helper stage-update` via `pkexec` |
+| Staged restart | `castor-helper reboot` via `pkexec` |
+| Automatic policy | `castor-helper set-auto-policy` via `pkexec` |
 
 ## Run
 
@@ -113,11 +136,13 @@ Runtime tools used by the prototype:
 - `flatpak`
 - Gear Lever Flatpak (`it.mijorus.gearlever`)
 - `systemctl`
+- `pkexec` and a Polkit authentication agent for update actions
 
-Run from source:
+Build both binaries, then run:
 
 ```bash
-cargo run
+cargo build --locked
+./target/debug/castor
 ```
 
 Checks:
@@ -138,14 +163,21 @@ rpm-ostree host. At capture time the shell displayed:
 - 34 installed Flatpak applications
 - 19 AppImages registered with Gear Lever (JSON schema 1)
 
-The parser tests cover rpm-ostree deployment JSON, layered package
-classification, Flatpak columns, Gear Lever JSON, update-check output, and
-automatic-update policy parsing.
+The Update action UI was tested with a fake `pkexec` that recorded helper
+arguments without changing the host. That verified the confirmation dialogs,
+the Download & Stage busy/refresh flow, automatic-policy selection, and the
+automatic-reboot cancellation path. The helper's real root-only path was not
+executed against this host.
+
+The test suite covers rpm-ostree deployment JSON, layered package
+classification, Flatpak columns, Gear Lever JSON, update-check output,
+automatic-update policy parsing, helper policy editing, and staged-deployment
+detection: 10 tests total.
 
 ## Next steps
 
-1. Add privileged, polkit-authorized actions for system upgrades and automatic
-   upgrade policy.
+1. Package the helper and add a branded Polkit/D-Bus service; exercise staged
+   updates and automatic policies on a disposable VM.
 2. Add package layering and repository management.
 3. Add Flatpak install/remove and update actions.
 4. Keep Gear Lever as the AppImage backend and add update automation on top of
@@ -155,6 +187,6 @@ automatic-update policy parsing.
 ## Identity
 
 - App ID: `org.siriusos.Castor`
-- Binary: `castor`
-- Version: `0.1.0`
+- Binaries: `castor`, `castor-helper`
+- Version: `0.2.0`
 - License: MIT
