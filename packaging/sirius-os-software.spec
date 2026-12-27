@@ -108,6 +108,11 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %doc README.md
 
 %changelog
+* Mon Dec 28 2026 Jonathon P <jonathon@sirius-os> - 0.4.1-1
+- Use the active session's logind reboot for Restart & Update, avoiding
+  a second administrator authentication prompt.
+- Keep staging and automatic-policy changes on the admin-authorized helper.
+
 * Mon Dec 28 2026 Jonathon P <jonathon@sirius-os> - 0.4.0-1
 - Add Update in progress and Update ready dialogs for system updates.
 - Make Update ready's Restart & Update perform the definitive restart.

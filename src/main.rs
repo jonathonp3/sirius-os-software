@@ -34,6 +34,9 @@ const HELPER_DBUS_PATH: &str = "/org/siriusos/Castor/Helper";
 const HELPER_DBUS_INTERFACE: &str = "org.siriusos.Castor.Helper1";
 const HELPER_DBUS_SERVICE_FILE: &str =
     "/usr/share/dbus-1/system-services/org.siriusos.Castor.Helper.service";
+const LOGIN1_DBUS_NAME: &str = "org.freedesktop.login1";
+const LOGIN1_DBUS_PATH: &str = "/org/freedesktop/login1";
+const LOGIN1_DBUS_INTERFACE: &str = "org.freedesktop.login1.Manager";
 const POLICY_VALUES: [&str; 4] = ["none", "check", "stage", "apply"];
 const POLICY_LABELS: [&str; 4] = [
     "Off",
@@ -1386,12 +1389,37 @@ fn use_dbus_helper() -> bool {
 }
 
 fn execute_privileged(operation: &OperationKind, arguments: &[String]) -> Result<(), String> {
+    if matches!(operation, OperationKind::Reboot) {
+        return reboot_via_session();
+    }
+
     if use_dbus_helper() {
         execute_dbus_operation(operation)
     } else {
         let helper = helper_path()?;
         execute_helper(&helper, arguments)
     }
+}
+
+fn reboot_via_session() -> Result<(), String> {
+    let connection = zbus::blocking::Connection::system()
+        .map_err(|error| format!("could not connect to the system bus: {error}"))?;
+
+    connection
+        .call_method(
+            Some(LOGIN1_DBUS_NAME),
+            LOGIN1_DBUS_PATH,
+            Some(LOGIN1_DBUS_INTERFACE),
+            "Reboot",
+            &false,
+        )
+        .map(|_| ())
+        .map_err(|error| {
+            format!(
+                "could not restart the computer: {}",
+                format_dbus_error(error)
+            )
+        })
 }
 
 fn execute_dbus_operation(operation: &OperationKind) -> Result<(), String> {

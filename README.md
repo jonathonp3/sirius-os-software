@@ -33,6 +33,8 @@ More live host captures are in `screenshots/`: `flatpaks.png`,
 - Staged-update banner with **Restart & Update**
 - Staged-update wording makes clear that a normal shutdown or later restart
   applies the update on the next start
+- **Restart & Update** uses the active session's normal logind reboot, so it
+  does not require a second administrator authentication
 - Automatic-upgrade policy selector: Off, Check only, Download and stage, or
   Download, stage, and reboot
 - Automatic-reboot policy requires an explicit destructive-action confirmation
@@ -46,16 +48,17 @@ only these operations:
 - `stage-update` — runs `rpm-ostree upgrade` and requires a staged deployment
   to exist afterward
 - `reboot` — refuses unless a staged deployment is present, then runs
-  `systemctl reboot`
+  `systemctl reboot`; retained for CLI/tooling, while the GUI uses the session
+  logind reboot
 - `set-auto-policy <none|check|stage|apply>` — updates
   `/etc/rpm-ostreed.conf`, reloads rpm-ostreed, and enables or disables
   `rpm-ostreed-automatic.timer`
 
-The helper refuses to run unless it is root. There are two ways the GUI invokes
-it:
+The helper refuses to run unless it is root. Castor invokes it for staging and
+automatic-policy changes:
 
 - **RPM install:** the GUI calls the D-Bus methods
-  `org.siriusos.Castor.Helper1.{StageUpdate,Reboot,SetAutomaticPolicy}` on
+  `org.siriusos.Castor.Helper1.{StageUpdate,SetAutomaticPolicy}` on
   `org.siriusos.Castor.Helper`. D-Bus activation starts
   `castor-helper.service`, which runs `/usr/libexec/castor-helper --dbus` as
   root. Every method asks `pkcheck` to authorize the caller's system-bus name
@@ -63,6 +66,12 @@ it:
   `auth_admin_keep` for active local sessions.
 - **AppImage / development build:** no system service is installed, so the GUI
   falls back to the same helper through `pkexec`.
+
+Restart & Update does not use the helper. It calls
+`org.freedesktop.login1.Manager.Reboot` in the active user session, the same
+logind path as GNOME's power menu, so applying a staged update does not ask
+for administrator authentication again. The helper's admin-authorized
+`reboot`/D-Bus `Reboot` entry point remains available for CLI tooling.
 
 The packaged files are:
 
@@ -135,8 +144,9 @@ Not implemented in this prototype:
   generic prompt because it cannot install system Polkit/D-Bus files
 - An automated VM integration job in CI
 
-The only write path currently implemented is the update helper described above.
-Package, repository, Flatpak, and AppImage state remains read-only.
+The only write paths currently implemented are the update-helper actions and the
+session reboot described above. Package, repository, Flatpak, and AppImage
+state remains read-only.
 
 ## Data sources
 
@@ -151,7 +161,7 @@ Package, repository, Flatpak, and AppImage state remains read-only.
 | Flatpak applications | `flatpak list --app --columns=...` |
 | AppImages | `flatpak run --command=gearlever it.mijorus.gearlever --list-installed --json` |
 | Stage update | D-Bus `StageUpdate`, or `pkexec castor-helper stage-update` |
-| Staged restart | D-Bus `Reboot`, or `pkexec castor-helper reboot` |
+| Staged restart | GUI: session logind `Reboot`; CLI: `pkexec castor-helper reboot` |
 | Automatic policy | D-Bus `SetAutomaticPolicy`, or `pkexec castor-helper set-auto-policy` |
 | Helper authorization | `pkcheck --action-id org.siriusos.Castor.manage-updates --system-bus-name ... --allow-user-interaction` |
 
@@ -360,5 +370,5 @@ detection: 10 tests total.
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
 - COPR package: `sirius-os-software`
-- Version: `0.4.0`
+- Version: `0.4.1`
 - License: MIT

@@ -21,6 +21,11 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-software</url>
   <releases>
+    <release version="0.4.1" date="2026-12-28">
+      <description>
+        <p>Restart &amp; Update now uses the active session's normal logind reboot, so applying a staged update does not ask for administrator authentication again. Download &amp; Stage and automatic-upgrade policy changes remain admin-authorized.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-28">
       <description>
         <p>Adds an Update in progress dialog with a Hide action and an Update ready dialog for staged updates. Restart &amp; Update now performs the restart directly; normal shutdown or a later restart applies the update on the next start.</p>
