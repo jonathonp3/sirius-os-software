@@ -29,6 +29,11 @@ const PAGE_ICONS: [&str; 5] = [
     "application-x-executable-symbolic",
     "drive-harddisk-symbolic",
 ];
+const HELPER_DBUS_NAME: &str = "org.siriusos.Castor.Helper";
+const HELPER_DBUS_PATH: &str = "/org/siriusos/Castor/Helper";
+const HELPER_DBUS_INTERFACE: &str = "org.siriusos.Castor.Helper1";
+const HELPER_DBUS_SERVICE_FILE: &str =
+    "/usr/share/dbus-1/system-services/org.siriusos.Castor.Helper.service";
 const POLICY_VALUES: [&str; 4] = ["none", "check", "stage", "apply"];
 const POLICY_LABELS: [&str; 4] = [
     "Off",
@@ -820,11 +825,9 @@ impl Ui {
         }
 
         let sender = self.sender.clone();
+        let operation_for_call = operation.clone();
         thread::spawn(move || {
-            let result = match helper_path() {
-                Ok(helper) => execute_helper(&helper, &arguments),
-                Err(error) => Err(error),
-            };
+            let result = execute_privileged(&operation_for_call, &arguments);
             let _ = sender.send(Event::OperationFinished { operation, result });
         });
     }
@@ -1297,12 +1300,79 @@ fn execute_helper(helper: &Path, arguments: &[String]) -> Result<(), String> {
     Err(message)
 }
 
+fn use_dbus_helper() -> bool {
+    if std::env::var_os("CASTOR_HELPER").is_some() {
+        return false;
+    }
+    match std::env::var("CASTOR_HELPER_MODE").ok().as_deref() {
+        Some("dbus") => true,
+        Some("pkexec") => false,
+        _ => Path::new(HELPER_DBUS_SERVICE_FILE).is_file(),
+    }
+}
+
+fn execute_privileged(operation: &OperationKind, arguments: &[String]) -> Result<(), String> {
+    if use_dbus_helper() {
+        execute_dbus_operation(operation)
+    } else {
+        let helper = helper_path()?;
+        execute_helper(&helper, arguments)
+    }
+}
+
+fn execute_dbus_operation(operation: &OperationKind) -> Result<(), String> {
+    let connection = zbus::blocking::Connection::system()
+        .map_err(|error| format!("could not connect to the system bus: {error}"))?;
+
+    let reply = match operation {
+        OperationKind::StageUpdate => connection.call_method(
+            Some(HELPER_DBUS_NAME),
+            HELPER_DBUS_PATH,
+            Some(HELPER_DBUS_INTERFACE),
+            "StageUpdate",
+            &(),
+        ),
+        OperationKind::Reboot => connection.call_method(
+            Some(HELPER_DBUS_NAME),
+            HELPER_DBUS_PATH,
+            Some(HELPER_DBUS_INTERFACE),
+            "Reboot",
+            &(),
+        ),
+        OperationKind::SetAutoPolicy(policy) => connection.call_method(
+            Some(HELPER_DBUS_NAME),
+            HELPER_DBUS_PATH,
+            Some(HELPER_DBUS_INTERFACE),
+            "SetAutomaticPolicy",
+            &policy.as_str(),
+        ),
+    };
+
+    reply.map(|_| ()).map_err(format_dbus_error)
+}
+
+fn format_dbus_error(error: zbus::Error) -> String {
+    match error {
+        zbus::Error::MethodError(name, Some(detail), _) => format!("{detail} ({name})"),
+        zbus::Error::MethodError(name, None, _) => format!("D-Bus error {name}"),
+        other => other.to_string(),
+    }
+}
+
 fn show_about(parent: &adw::ApplicationWindow) {
+    let has_app_icon = gtk::gdk::Display::default()
+        .map(|display| gtk::IconTheme::for_display(&display).has_icon("org.siriusos.Castor"))
+        .unwrap_or(false);
+    let icon_name = if has_app_icon {
+        "org.siriusos.Castor"
+    } else {
+        "application-x-executable"
+    };
     let about = adw::AboutWindow::new();
     about.set_transient_for(Some(parent));
     about.set_modal(true);
     about.set_application_name(APP_NAME);
-    about.set_application_icon("application-x-executable");
+    about.set_application_icon(icon_name);
     about.set_developer_name("Sirius OS");
     about.set_version(env!("CARGO_PKG_VERSION"));
     about.set_comments("Read-only Software Management prototype for Sirius OS.");

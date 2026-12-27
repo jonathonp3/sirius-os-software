@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.siriusos.Castor.Helper
+Exec=/usr/libexec/castor-helper --dbus
+User=root
+SystemdService=castor-helper.service

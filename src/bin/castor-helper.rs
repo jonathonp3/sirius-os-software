@@ -5,10 +5,15 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
+use zbus::interface;
+use zbus::message::Header;
 
 const CONFIG_PATH: &str = "/etc/rpm-ostreed.conf";
 const TIMER_UNIT: &str = "rpm-ostreed-automatic.timer";
 const POLICIES: [&str; 4] = ["none", "check", "stage", "apply"];
+const DBUS_NAME: &str = "org.siriusos.Castor.Helper";
+const DBUS_PATH: &str = "/org/siriusos/Castor/Helper";
+const POLKIT_ACTION: &str = "org.siriusos.Castor.manage-updates";
 
 fn main() {
     if let Err(error) = run() {
@@ -28,6 +33,10 @@ fn run() -> Result<(), String> {
         Some("--help") => {
             print_help();
             Ok(())
+        }
+        Some("--dbus") => {
+            require_root()?;
+            run_dbus_service()
         }
         Some("stage-update") => {
             require_root()?;
@@ -66,7 +75,10 @@ fn print_help() {
          castor-helper stage-update\n  \
          castor-helper reboot\n  \
          castor-helper set-auto-policy <none|check|stage|apply>\n\n\
-         This helper must be run as root, normally through pkexec.",
+         castor-helper also runs as the root D-Bus service\n  \
+         org.siriusos.Castor.Helper when started with --dbus.\n\n\
+         This helper must be run as root, normally through pkexec or\n\
+         D-Bus activation.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -75,8 +87,94 @@ fn require_root() -> Result<(), String> {
     if unsafe { libc::geteuid() } == 0 {
         Ok(())
     } else {
-        Err("this command must be run as root (use pkexec)".to_string())
+        Err("this command must be run as root (use pkexec or D-Bus activation)".to_string())
     }
+}
+
+struct HelperService;
+
+#[interface(name = "org.siriusos.Castor.Helper1")]
+impl HelperService {
+    #[zbus(name = "StageUpdate")]
+    fn stage_update(&self, #[zbus(header)] header: Header<'_>) -> zbus::fdo::Result<()> {
+        require_polkit(&header).map_err(zbus::fdo::Error::AccessDenied)?;
+        stage_update().map_err(zbus::fdo::Error::Failed)
+    }
+
+    #[zbus(name = "Reboot")]
+    fn reboot(&self, #[zbus(header)] header: Header<'_>) -> zbus::fdo::Result<()> {
+        require_polkit(&header).map_err(zbus::fdo::Error::AccessDenied)?;
+        reboot_to_staged_update().map_err(zbus::fdo::Error::Failed)
+    }
+
+    #[zbus(name = "SetAutomaticPolicy")]
+    fn set_automatic_policy(
+        &self,
+        policy: &str,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<()> {
+        if !POLICIES.contains(&policy) {
+            return Err(zbus::fdo::Error::Failed(format!(
+                "unknown automatic-update policy {policy:?}"
+            )));
+        }
+        require_polkit(&header).map_err(zbus::fdo::Error::AccessDenied)?;
+        set_automatic_policy(policy).map_err(zbus::fdo::Error::Failed)
+    }
+}
+
+fn run_dbus_service() -> Result<(), String> {
+    let _connection = zbus::blocking::connection::Builder::system()
+        .map_err(|error| format!("could not connect to the system bus: {error}"))?
+        .name(DBUS_NAME)
+        .map_err(|error| format!("could not request {DBUS_NAME}: {error}"))?
+        .serve_at(DBUS_PATH, HelperService)
+        .map_err(|error| format!("could not serve {DBUS_PATH}: {error}"))?
+        .build()
+        .map_err(|error| format!("could not start the D-Bus service: {error}"))?;
+
+    loop {
+        std::thread::park();
+    }
+}
+
+fn require_polkit(header: &Header<'_>) -> Result<(), String> {
+    let sender = header
+        .sender()
+        .ok_or_else(|| "D-Bus call has no sender".to_string())?;
+    let output = Command::new("pkcheck")
+        .args([
+            "--action-id",
+            POLKIT_ACTION,
+            "--system-bus-name",
+            sender.as_str(),
+            "--allow-user-interaction",
+        ])
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|error| format!("could not run pkcheck: {error}"))?;
+
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let code = output
+        .status
+        .code()
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| "signal".to_string());
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let detail = if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        "no error output".to_string()
+    };
+    Err(format!(
+        "administrator authentication was not granted (pkcheck exited with status {code}): {detail}"
+    ))
 }
 
 fn stage_update() -> Result<(), String> {

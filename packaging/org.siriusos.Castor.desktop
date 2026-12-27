@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Castor
+GenericName=Software Management
+Comment=Manage system updates and software for Sirius OS
+Exec=castor
+Icon=org.siriusos.Castor
+Terminal=false
+StartupNotify=true
+StartupWMClass=org.siriusos.Castor
+Categories=System;PackageManager;GTK;
+Keywords=software;updates;packages;flatpak;appimage;rpm;upgrade;

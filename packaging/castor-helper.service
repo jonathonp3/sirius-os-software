@@ -1,0 +1,13 @@
+[Unit]
+Description=Castor software update helper
+Documentation=https://github.com/jonathonp3/sirius-os-software
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.siriusos.Castor.Helper
+ExecStart=/usr/libexec/castor-helper --dbus
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

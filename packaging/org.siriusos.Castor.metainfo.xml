@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.siriusos.Castor</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Castor</name>
+  <summary>Software Management for Sirius OS</summary>
+  <developer id="org.siriusos">
+    <name>Sirius OS</name>
+  </developer>
+  <description>
+    <p>Castor is the native Software Management app for Sirius OS. It reads the current BlueBuild/rpm-ostree image and package state, lists installed RPM packages and Flatpaks, integrates AppImages through Gear Lever, and manages system updates and automatic-upgrade policies through a confined privileged helper.</p>
+  </description>
+  <launchable type="desktop-id">org.siriusos.Castor.desktop</launchable>
+  <provides>
+    <binary>castor</binary>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>PackageManager</category>
+  </categories>
+  <url type="homepage">https://github.com/jonathonp3/sirius-os-software</url>
+  <releases>
+    <release version="0.3.0" date="2026-12-27">
+      <description>
+        <p>Adds Download &amp; Stage and Restart &amp; Update actions, an automatic-upgrade policy selector, a root D-Bus helper service with branded Polkit authorization, and desktop/RPM/AppImage packaging.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

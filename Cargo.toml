@@ -1,6 +1,6 @@
 [package]
 name = "castor"
-version = "0.2.0"
+version = "0.3.0"
 default-run = "castor"
 edition = "2024"
 rust-version = "1.92"
@@ -15,3 +15,28 @@ glib = "0.22"
 libadwaita = { version = "0.9", features = ["v1_4"] }
 libc = "0.2"
 serde_json = "1"
+zbus = "5"
+
+[package.metadata.generate-rpm]
+assets = [
+  { source = "target/release/castor", dest = "/usr/bin/castor", mode = "755" },
+  { source = "target/release/castor-helper", dest = "/usr/libexec/castor-helper", mode = "755" },
+  { source = "packaging/org.siriusos.Castor.desktop", dest = "/usr/share/applications/org.siriusos.Castor.desktop", mode = "644" },
+  { source = "packaging/org.siriusos.Castor.metainfo.xml", dest = "/usr/share/metainfo/org.siriusos.Castor.metainfo.xml", mode = "644" },
+  { source = "packaging/org.siriusos.Castor.svg", dest = "/usr/share/icons/hicolor/scalable/apps/org.siriusos.Castor.svg", mode = "644" },
+  { source = "packaging/org.siriusos.Castor.png", dest = "/usr/share/icons/hicolor/256x256/apps/org.siriusos.Castor.png", mode = "644" },
+  { source = "packaging/org.siriusos.Castor.policy", dest = "/usr/share/polkit-1/actions/org.siriusos.Castor.policy", mode = "644" },
+  { source = "packaging/org.siriusos.Castor.Helper.conf", dest = "/usr/share/dbus-1/system.d/org.siriusos.Castor.Helper.conf", mode = "644" },
+  { source = "packaging/org.siriusos.Castor.Helper.service", dest = "/usr/share/dbus-1/system-services/org.siriusos.Castor.Helper.service", mode = "644" },
+  { source = "packaging/castor-helper.service", dest = "/usr/lib/systemd/system/castor-helper.service", mode = "644" },
+  { source = "LICENSE", dest = "/usr/share/licenses/castor/LICENSE", mode = "644", doc = true },
+  { source = "README.md", dest = "/usr/share/doc/castor/README.md", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+gtk4 = "*"
+libadwaita = "*"
+rpm-ostree = "*"
+flatpak = "*"
+polkit = "*"
+dbus = "*"

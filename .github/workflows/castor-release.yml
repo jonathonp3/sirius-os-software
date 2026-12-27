@@ -1,0 +1,130 @@
+name: Castor packages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+      - "packaging/**"
+      - ".github/workflows/castor-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install AppImage build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-4-dev libadwaita-1-dev pkg-config build-essential \
+            zsync git curl ca-certificates
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Build AppImage
+        env:
+          APPIMAGETOOL: ${{ github.workspace }}/target/appimagetool-x86_64.AppImage
+        run: bash packaging/package-appimage.sh
+
+      - name: Smoke-test AppImage
+        run: ./dist/Castor-*.AppImage --appimage-extract-and-run --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: castor-appimage
+          path: dist/Castor-*
+
+  rpm:
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install RPM build dependencies
+        run: |
+          dnf install -y \
+            gtk4-devel libadwaita-devel pkgconf-pkg-config gcc cargo rust \
+            binutils curl ca-certificates
+
+      - name: Install cargo-generate-rpm
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo install cargo-generate-rpm --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Strip and generate RPM
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          strip -s target/release/castor target/release/castor-helper
+          cargo generate-rpm
+          rpm -qip target/generate-rpm/*.rpm
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: castor-rpm
+          path: target/generate-rpm/*.rpm
+
+  publish:
+    needs: [appimage, rpm]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: castor-appimage
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: castor-rpm
+          path: dist
+
+      - name: Checksums
+        run: |
+          cd dist
+          for image in Castor-*.AppImage; do
+            sha256sum "$image" > "$image.sha256"
+          done
+          for rpm in *.rpm; do
+            sha256sum "$rpm" > "$rpm.sha256"
+          done
+
+      - name: Publish to latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Latest Castor build"
+          prerelease: false
+          make_latest: "true"
+          overwrite_files: true
+          files: dist/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prune older Castor assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          for asset in $(gh release view latest --json assets --jq '.assets[].name'); do
+            case "$asset" in
+              "Castor-${VERSION}.AppImage"|"Castor-${VERSION}.AppImage.zsync"|"Castor-${VERSION}.AppImage.sha256"|castor-${VERSION}-*.rpm|castor-${VERSION}-*.rpm.sha256) ;;
+              *) gh release delete-asset latest "$asset" -y || true ;;
+            esac
+          done

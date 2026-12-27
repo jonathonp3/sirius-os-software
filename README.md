@@ -4,9 +4,8 @@
 app. It is a Rust GTK4/libadwaita application that reads the real host state
 from rpm-ostree, RPM, Flatpak, and Gear Lever.
 
-Phase 2 makes the **Updates** page actionable. It can download and stage the
-available image update, restart into a staged update, and change the
-rpm-ostreed automatic-upgrade policy through a separate privileged helper.
+The current milestone makes the **Updates** page actionable through a branded
+Polkit/D-Bus helper service and adds desktop, RPM, and AppImage packaging.
 Package, repository, Flatpak, AppImage, and agent actions remain future work.
 
 ## Screenshots
@@ -33,7 +32,7 @@ More live host captures are in `screenshots/`: `flatpaks.png`,
 - Automatic-reboot policy requires an explicit destructive-action confirmation
 - Current `rpm-ostreed-automatic.timer` state
 
-### Update actions
+### Update helper and Polkit service
 
 The GUI never runs as root. A separate non-GTK `castor-helper` binary performs
 only these operations:
@@ -46,9 +45,33 @@ only these operations:
   `/etc/rpm-ostreed.conf`, reloads rpm-ostreed, and enables or disables
   `rpm-ostreed-automatic.timer`
 
-The helper refuses to run unless it is root. The GUI invokes it through
-`pkexec`, which provides the Polkit authentication prompt. A branded Polkit
-action/D-Bus helper service is still to be packaged.
+The helper refuses to run unless it is root. There are two ways the GUI invokes
+it:
+
+- **RPM install:** the GUI calls the D-Bus methods
+  `org.siriusos.Castor.Helper1.{StageUpdate,Reboot,SetAutomaticPolicy}` on
+  `org.siriusos.Castor.Helper`. D-Bus activation starts
+  `castor-helper.service`, which runs `/usr/libexec/castor-helper --dbus` as
+  root. Every method asks `pkcheck` to authorize the caller's system-bus name
+  against the branded action `org.siriusos.Castor.manage-updates` with
+  `auth_admin_keep` for active local sessions.
+- **AppImage / development build:** no system service is installed, so the GUI
+  falls back to the same helper through `pkexec`.
+
+The packaged files are:
+
+- `/usr/share/polkit-1/actions/org.siriusos.Castor.policy`
+- `/usr/share/dbus-1/system.d/org.siriusos.Castor.Helper.conf`
+- `/usr/share/dbus-1/system-services/org.siriusos.Castor.Helper.service`
+- `/usr/lib/systemd/system/castor-helper.service`
+
+The helper checks the caller directly with `pkcheck --system-bus-name`; it does
+not trust the GUI or assume that a caller is allowed. A non-root call without a
+successful Polkit authorization returns an access-denied error. The service is
+activated on demand by D-Bus, so it is not enabled as an always-running daemon.
+Long-running methods block until the privileged command returns; the GUI's
+zbus connection has no method-call timeout, so it remains busy while a staging
+operation runs instead of reporting a spurious failure.
 
 ### Installed
 
@@ -79,7 +102,7 @@ action/D-Bus helper service is still to be packaged.
 - Locally layered packages and base package removals
 - Automatic-upgrade policy and timer state
 
-### Shell
+### Shell and identity
 
 - `AdwNavigationSplitView` sidebar and page headers
 - Native `AdwHeaderBar`, menu, About window, `AdwPreferencesPage` groups,
@@ -87,6 +110,8 @@ action/D-Bus helper service is still to be packaged.
 - Refresh all data with the header action, main menu, or F5 / Ctrl+R
 - Quit with Ctrl+Q
 - About window from the main menu
+- Dedicated `org.siriusos.Castor` icon, desktop entry, and AppStream metadata
+- RPM and AppImage packaging and CI release workflows
 
 ## Scope and limitations
 
@@ -98,9 +123,11 @@ Not implemented in this prototype:
 - Installing, removing, or updating AppImages
 - Repository management
 - Headless agent mode
-- AppImage packaging, RPM packaging, helper packaging, and release automation
-- A branded Polkit action/D-Bus helper service
-- A dedicated Castor application icon
+- A dedicated systemd service for automatic background staging outside the
+  existing rpm-ostreed timer
+- An AppImage-side branded Polkit prompt; the AppImage uses `pkexec` and its
+  generic prompt because it cannot install system Polkit/D-Bus files
+- An automated VM integration job in CI
 
 The only write path currently implemented is the update helper described above.
 Package, repository, Flatpak, and AppImage state remains read-only.
@@ -117,9 +144,10 @@ Package, repository, Flatpak, and AppImage state remains read-only.
 | Layered package names | rpm-ostree deployment fields |
 | Flatpak applications | `flatpak list --app --columns=...` |
 | AppImages | `flatpak run --command=gearlever it.mijorus.gearlever --list-installed --json` |
-| Stage update | `castor-helper stage-update` via `pkexec` |
-| Staged restart | `castor-helper reboot` via `pkexec` |
-| Automatic policy | `castor-helper set-auto-policy` via `pkexec` |
+| Stage update | D-Bus `StageUpdate`, or `pkexec castor-helper stage-update` |
+| Staged restart | D-Bus `Reboot`, or `pkexec castor-helper reboot` |
+| Automatic policy | D-Bus `SetAutomaticPolicy`, or `pkexec castor-helper set-auto-policy` |
+| Helper authorization | `pkcheck --action-id org.siriusos.Castor.manage-updates --system-bus-name ... --allow-user-interaction` |
 
 ## Run
 
@@ -136,7 +164,8 @@ Runtime tools used by the prototype:
 - `flatpak`
 - Gear Lever Flatpak (`it.mijorus.gearlever`)
 - `systemctl`
-- `pkexec` and a Polkit authentication agent for update actions
+- `polkit` (`pkexec`, `pkcheck`) with a Polkit authentication agent for update
+  actions
 
 Build both binaries, then run:
 
@@ -152,9 +181,54 @@ cargo test --locked
 cargo build --release --locked
 ```
 
+## Packaging
+
+The release workflow builds an AppImage and an RPM. Both contain the GUI and
+`castor-helper`.
+
+### RPM (recommended for system updates)
+
+The RPM installs the helper, branded Polkit policy, D-Bus policy and activation
+file, and the D-Bus-activated systemd unit. On Fedora Silverblue / Sirius OS:
+
+```bash
+cargo install cargo-generate-rpm --locked   # once per development machine
+cargo build --release --locked
+cargo generate-rpm
+sudo rpm-ostree install target/generate-rpm/castor-*.rpm
+sudo systemctl reboot
+```
+
+After the reboot, invoking an update action starts `castor-helper.service` on
+demand. Useful checks:
+
+```bash
+systemctl status castor-helper.service
+busctl --system introspect org.siriusos.Castor.Helper /org/siriusos/Castor/Helper
+pkaction --action-id org.siriusos.Castor.manage-updates --verbose
+```
+
+### AppImage (standalone)
+
+```bash
+cargo build --release --locked
+bash packaging/package-appimage.sh
+```
+
+The AppImage contains the GUI and helper plus desktop, icon, and AppStream
+metadata. It does not install system Polkit/D-Bus files and therefore uses the
+`pkexec` fallback. Use the RPM when the branded system helper is required.
+
+### CI
+
+- `.github/workflows/ci.yml` runs tests and a debug build.
+- `.github/workflows/castor-release.yml` builds the AppImage on Ubuntu and the
+  RPM in a Fedora 45 container, checksums them, and publishes them to the
+  `latest` GitHub release.
+
 ## Live verification
 
-The screenshots and live checks were run against the current BlueBuild
+The screenshots and host read checks were run against the current BlueBuild
 rpm-ostree host. At capture time the shell displayed:
 
 - a custom BlueBuild image and two deployments
@@ -163,11 +237,37 @@ rpm-ostree host. At capture time the shell displayed:
 - 34 installed Flatpak applications
 - 19 AppImages registered with Gear Lever (JSON schema 1)
 
-The Update action UI was tested with a fake `pkexec` that recorded helper
-arguments without changing the host. That verified the confirmation dialogs,
-the Download & Stage busy/refresh flow, automatic-policy selection, and the
-automatic-reboot cancellation path. The helper's real root-only path was not
-executed against this host.
+Update actions were validated against the real D-Bus/Polkit path in a disposable
+Fedora Silverblue VM, not on this host. The test VM was a clean Silverblue
+44.20261003.0 copy; the local F45 RPM was replaced for the VM run by a
+compatible RPM built from the same source in a Fedora 44 container. The RPM was
+layered with rpm-ostree and the VM was booted into the new deployment. Verified:
+
+- D-Bus activation started `castor-helper.service` as root and
+  `busctl introspect` showed `StageUpdate`, `Reboot`, and `SetAutomaticPolicy`
+- `pkaction` showed the branded action with the expected message, icon, vendor,
+  and `auth_admin_keep` setting
+- a non-root D-Bus method call was rejected with access denied by Polkit
+- a temporary VM-only Polkit rule allowing that user made the same non-root call
+  succeed; the rule was removed afterward
+- a root D-Bus call to `SetAutomaticPolicy("stage")` updated
+  `/etc/rpm-ostreed.conf` and enabled `rpm-ostreed-automatic.timer`
+- the helper's `StageUpdate` D-Bus method triggered a real ostree update and the
+  VM reached a staged 44.20261227.0 deployment (448 upgraded, 6 removed, 2
+  added); the `busctl` test client timed out before the upgrade finished, while
+  the upgrade continued and completed in the helper
+- switching the VM to SELinux enforcing and triggering a fresh D-Bus
+  activation still allowed `SetAutomaticPolicy` to complete; the service ran in
+  `unconfined_service_t` and no new AVC denials were recorded
+
+The host's `/etc/rpm-ostreed.conf`, deployments, and automatic-update settings
+were not modified by this validation. The disposable VM is separate from the
+host.
+
+The widget/update-action UI was also tested with a fake `pkexec` that recorded
+helper arguments. That verified the confirmation dialogs, the Download & Stage
+busy/refresh flow, automatic-policy selection, and the automatic-reboot
+cancellation path.
 
 The test suite covers rpm-ostree deployment JSON, layered package
 classification, Flatpak columns, Gear Lever JSON, update-check output,
@@ -176,17 +276,17 @@ detection: 10 tests total.
 
 ## Next steps
 
-1. Package the helper and add a branded Polkit/D-Bus service; exercise staged
-   updates and automatic policies on a disposable VM.
-2. Add package layering and repository management.
-3. Add Flatpak install/remove and update actions.
-4. Keep Gear Lever as the AppImage backend and add update automation on top of
+1. Add package layering and repository management.
+2. Add Flatpak install/remove and update actions.
+3. Keep Gear Lever as the AppImage backend and add update automation on top of
    its CLI.
-5. Add the headless agent interface and packaging for the BlueBuild image.
+4. Add the headless agent interface and packaging for the BlueBuild image.
+5. Add an automated VM test that installs the RPM and exercises the D-Bus/Polkit
+   actions in CI.
 
 ## Identity
 
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
-- Version: `0.2.0`
+- Version: `0.3.0`
 - License: MIT
