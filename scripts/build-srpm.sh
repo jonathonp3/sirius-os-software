@@ -19,14 +19,17 @@ rpmdev-setuptree 2>/dev/null || mkdir -p ~/rpmbuild/{SOURCES,SPECS,RPMS,SRPMS,BU
 
 echo "==> source tarball"
 SOURCE_TAR="$HOME/rpmbuild/SOURCES/sirius-os-software-${VERSION}.tar.gz"
-git -C "$REPO_ROOT" archive --format=tar.gz \
-  --prefix="sirius-os-software-${VERSION}/" \
-  -o "$SOURCE_TAR" HEAD
+SOURCE_DIR="$(mktemp -d)"
+VENDOR_DIR="$(mktemp -d)"
+trap 'rm -rf "$SOURCE_DIR" "$VENDOR_DIR"' EXIT
+mkdir -p "$SOURCE_DIR/sirius-os-software-${VERSION}"
+tar -C "$REPO_ROOT" \
+  --exclude='./.git' --exclude='./target' --exclude='./dist' \
+  -cf - . | tar -C "$SOURCE_DIR/sirius-os-software-${VERSION}" -xf -
+tar -C "$SOURCE_DIR" -czf "$SOURCE_TAR" "sirius-os-software-${VERSION}"
 ls -lh "$SOURCE_TAR"
 
 echo "==> vendor tarball"
-VENDOR_DIR="$(mktemp -d)"
-trap 'rm -rf "$VENDOR_DIR"' EXIT
 (
   cd "$REPO_ROOT"
   cargo vendor --locked "$VENDOR_DIR/vendor" >/dev/null
