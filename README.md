@@ -5,8 +5,9 @@ app. It is a Rust GTK4/libadwaita application that reads the real host state
 from rpm-ostree, RPM, Flatpak, and Gear Lever.
 
 The current milestone makes the **Updates** page actionable through a branded
-Polkit/D-Bus helper service and adds desktop, RPM, and AppImage packaging.
-Package, repository, Flatpak, AppImage, and agent actions remain future work.
+Polkit/D-Bus helper service, adds desktop, RPM, and AppImage packaging, and
+automates Flatpak and AppImage updates. Installing or removing packages and
+Flatpaks, repository actions, and the agent remain future work.
 
 ## Screenshots
 
@@ -100,6 +101,7 @@ operation runs instead of reporting a spurious failure.
 
 - Installed Flatpak application inventory
 - Application ID, version, origin, branch, and system/user installation
+- Automatic daily updates for system and user Flatpak installations
 - Read-only display; no install or remove actions
 
 ### AppImages
@@ -108,7 +110,78 @@ operation runs instead of reporting a spurious failure.
 - Current version, update source, available update, and running state when
   Gear Lever reports them
 - Gear Lever JSON schema version shown in the group description
+- Automatic daily AppImage updates through Gear Lever's non-interactive CLI,
+  delivered by a user systemd timer started at login
 - Read-only display; Gear Lever remains the AppImage manager
+
+### Automatic Flatpak updates
+
+The RPM installs:
+
+- `/usr/libexec/castor-flatpak-update`, which runs
+  `flatpak update --noninteractive --assumeyes` for the requested scope
+- `/usr/lib/systemd/system/castor-flatpak-update.service` and
+  `/usr/lib/systemd/system/castor-flatpak-update.timer`, a daily enabled timer
+  for the system installation
+- `/usr/lib/systemd/user/castor-flatpak-update-user.service` and
+  `/usr/lib/systemd/user/castor-flatpak-update-user.timer`, a daily timer for
+  the user installation
+- `/etc/xdg/autostart/castor-flatpak-update-user.desktop`, which starts the
+  user timer at login
+
+The system timer updates system-wide Flatpak applications and runtimes as root.
+The user timer updates per-user Flatpaks without a prompt. The COPR RPM
+enables the system timer; the direct RPM enables it in its install scriptlet.
+
+Useful checks:
+
+```bash
+systemctl list-timers castor-flatpak-update.timer
+journalctl -u castor-flatpak-update.service
+systemctl --user list-timers castor-flatpak-update-user.timer
+journalctl --user -u castor-flatpak-update-user.service
+```
+
+To opt out, mask the timers:
+
+```bash
+sudo systemctl mask castor-flatpak-update.timer
+systemctl --user mask castor-flatpak-update-user.timer
+```
+
+### Automatic AppImage updates
+
+The RPM installs:
+
+- `/usr/libexec/castor-appimage-update`, which runs
+  `flatpak run --command=gearlever it.mijorus.gearlever --update --all --yes --force`
+- `/usr/lib/systemd/user/castor-appimage-update.service`
+- `/usr/lib/systemd/user/castor-appimage-update.timer`, a daily timer with
+  `Persistent=true` and a randomized 30-minute delay
+- `/etc/xdg/autostart/castor-appimage-update.desktop`, which starts the timer
+  at login
+
+The timer updates every Gear Lever-managed AppImage without prompting and
+includes currently running apps because the wrapper passes `--force`. Gear
+Lever remains the AppImage manager and owns the AppImage files.
+
+Useful checks:
+
+```bash
+systemctl --user list-timers castor-appimage-update.timer
+systemctl --user status castor-appimage-update.timer
+journalctl --user -u castor-appimage-update.service
+systemctl --user start castor-appimage-update.service
+```
+
+To opt out, mask the timer:
+
+```bash
+systemctl --user mask castor-appimage-update.timer
+```
+
+The Castor AppImage does not install systemd or autostart files; automatic
+Flatpak and AppImage updates are enabled by the RPM installation.
 
 ### Image
 
@@ -135,7 +208,7 @@ Not implemented in this prototype:
 - Installing or removing RPM packages and layered packages
 - Searching remote Fedora/RPM Fusion repositories
 - Installing or removing Flatpaks
-- Installing, removing, or updating AppImages
+- Installing or removing AppImages
 - Repository management
 - Headless agent mode
 - A dedicated systemd service for automatic background staging outside the
@@ -144,9 +217,10 @@ Not implemented in this prototype:
   generic prompt because it cannot install system Polkit/D-Bus files
 - An automated VM integration job in CI
 
-The only write paths currently implemented are the update-helper actions and the
-session reboot described above. Package, repository, Flatpak, and AppImage
-state remains read-only.
+The in-app write paths are the update-helper actions and the session reboot.
+The package also installs the automatic Flatpak and AppImage update timers
+described above. Installing or removing packages, Flatpaks, and AppImages
+remains read-only in the GUI.
 
 ## Data sources
 
@@ -160,6 +234,8 @@ state remains read-only.
 | Layered package names | rpm-ostree deployment fields |
 | Flatpak applications | `flatpak list --app --columns=...` |
 | AppImages | `flatpak run --command=gearlever it.mijorus.gearlever --list-installed --json` |
+| Automatic Flatpak updates | `castor-flatpak-update*.timer` -> `flatpak update --noninteractive --assumeyes` |
+| Automatic AppImage updates | `castor-appimage-update.timer` -> `castor-appimage-update.service` -> Gear Lever `--update --all --yes --force` |
 | Stage update | D-Bus `StageUpdate`, or `pkexec castor-helper stage-update` |
 | Staged restart | GUI: session logind `Reboot`; CLI: `pkexec castor-helper reboot` |
 | Automatic policy | D-Bus `SetAutomaticPolicy`, or `pkexec castor-helper set-auto-policy` |
@@ -211,8 +287,9 @@ Castor has two complementary package paths:
 The canonical RPM spec is `packaging/sirius-os-software.spec`. It builds the
 GUI and helper from source using a vendored Cargo tree, so COPR can build it
 without network access. It installs the service, branded Polkit policy, D-Bus
-policy and activation file, D-Bus-activated systemd unit, desktop entry,
-icons, and AppStream metadata.
+policy and activation file, D-Bus-activated systemd unit, the Flatpak update
+helpers and timers, the AppImage update helper and timer, autostart entries,
+desktop entry, icons, and AppStream metadata.
 
 Enable the repository and install:
 
@@ -253,12 +330,19 @@ make srpm
 ```
 
 After installation, invoking an update action starts
-`castor-helper.service` on demand. Useful checks:
+`castor-helper.service` on demand. The system Flatpak timer is enabled, and
+the AppImage and user Flatpak timers are started from login autostart entries.
+Useful checks:
 
 ```bash
 systemctl status castor-helper.service
 busctl --system introspect org.siriusos.Castor.Helper /org/siriusos/Castor/Helper
 pkaction --action-id org.siriusos.Castor.manage-updates --verbose
+systemctl list-timers castor-flatpak-update.timer
+systemctl --user list-timers castor-appimage-update.timer castor-flatpak-update-user.timer
+journalctl -u castor-flatpak-update.service
+journalctl --user -u castor-appimage-update.service
+journalctl --user -u castor-flatpak-update-user.service
 ```
 
 ### Direct RPM artifact (offline)
@@ -268,7 +352,8 @@ The latest GitHub release also carries a prebuilt `castor-*.rpm` built by
 COPR path.
 
 The RPM installs the helper, branded Polkit policy, D-Bus policy and activation
-file, and the D-Bus-activated systemd unit. On Fedora Silverblue / Sirius OS:
+file, the D-Bus-activated systemd unit, and the automatic Flatpak and AppImage
+update wrappers, units, and autostart entries. On Fedora Silverblue / Sirius OS:
 
 ```bash
 cargo install cargo-generate-rpm --locked   # once per development machine
@@ -285,6 +370,8 @@ demand. Useful checks:
 systemctl status castor-helper.service
 busctl --system introspect org.siriusos.Castor.Helper /org/siriusos/Castor/Helper
 pkaction --action-id org.siriusos.Castor.manage-updates --verbose
+systemctl list-timers castor-flatpak-update.timer
+systemctl --user list-timers castor-appimage-update.timer castor-flatpak-update-user.timer
 ```
 
 ### AppImage (standalone)
@@ -296,7 +383,8 @@ bash packaging/package-appimage.sh
 
 The AppImage contains the GUI and helper plus desktop, icon, and AppStream
 metadata. It does not install system Polkit/D-Bus files and therefore uses the
-`pkexec` fallback. Use the RPM when the branded system helper is required.
+`pkexec` fallback. It also does not install the automatic update timers. Use
+the RPM when the branded system helper and automatic updates are required.
 
 ### CI
 
@@ -358,11 +446,9 @@ detection: 10 tests total.
 ## Next steps
 
 1. Add package layering and repository management.
-2. Add Flatpak install/remove and update actions.
-3. Keep Gear Lever as the AppImage backend and add update automation on top of
-   its CLI.
-4. Add the headless agent interface and packaging for the BlueBuild image.
-5. Add an automated VM test that installs the RPM and exercises the D-Bus/Polkit
+2. Add Flatpak install/remove actions.
+3. Add the headless agent interface and packaging for the BlueBuild image.
+4. Add an automated VM test that installs the RPM and exercises the D-Bus/Polkit
    actions in CI.
 
 ## Identity
@@ -370,5 +456,5 @@ detection: 10 tests total.
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
 - COPR package: `sirius-os-software`
-- Version: `0.4.1`
+- Version: `0.5.0`
 - License: MIT

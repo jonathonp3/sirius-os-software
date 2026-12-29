@@ -1,0 +1,8 @@
+[Unit]
+Description=Update user Flatpak applications and runtimes
+Documentation=https://github.com/jonathonp3/sirius-os-software
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/castor-flatpak-update --user
+TimeoutStartSec=1h

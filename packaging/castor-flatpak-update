@@ -1,0 +1,19 @@
+#!/bin/sh
+# Update Flatpak applications and runtimes without user interaction.
+set -eu
+
+scope="${1:-}"
+case "$scope" in
+    --system|--user) ;;
+    *)
+        echo "usage: castor-flatpak-update --system|--user" >&2
+        exit 2
+        ;;
+esac
+
+if ! command -v flatpak >/dev/null 2>&1; then
+    echo "castor-flatpak-update: flatpak is not installed; skipping" >&2
+    exit 0
+fi
+
+exec flatpak update "$scope" --noninteractive --assumeyes

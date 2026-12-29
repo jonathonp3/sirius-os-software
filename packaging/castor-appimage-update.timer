@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily AppImage updates with Gear Lever
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30m
+Persistent=true
+Unit=castor-appimage-update.service
+
+[Install]
+WantedBy=timers.target

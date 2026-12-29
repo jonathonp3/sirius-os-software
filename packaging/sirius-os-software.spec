@@ -35,11 +35,14 @@ Castor is the native Software Management application for Sirius OS. It reads
 the current rpm-ostree image and package state, lists installed RPM packages
 and Flatpaks, integrates AppImages through Gear Lever, and manages system
 updates and automatic-upgrade policies through a root D-Bus helper protected
-by Polkit.
+by Polkit. The packaged user timer keeps Gear Lever-managed AppImages updated
+automatically, and system and user timers update Flatpak applications and
+runtimes.
 
 The package includes the Castor application, the castor-helper service, the
 branded Polkit action, D-Bus system policy and activation files, the
-systemd unit, desktop entry, icons, and AppStream metadata.
+systemd unit, desktop entry, icons, AppStream metadata, and the automatic
+AppImage and Flatpak update helpers, services, timers, and login start entries.
 
 %prep
 %setup -q -n sirius-os-software-%{_castor_source_version}
@@ -60,6 +63,10 @@ cargo build --release --locked --offline
 %install
 install -Dpm0755 target/release/castor %{buildroot}%{_bindir}/castor
 install -Dpm0755 target/release/castor-helper %{buildroot}%{_libexecdir}/castor-helper
+install -Dpm0755 packaging/castor-appimage-update \
+  %{buildroot}%{_libexecdir}/castor-appimage-update
+install -Dpm0755 packaging/castor-flatpak-update \
+  %{buildroot}%{_libexecdir}/castor-flatpak-update
 
 install -Dpm0644 packaging/org.siriusos.Castor.desktop \
   %{buildroot}%{_datadir}/applications/org.siriusos.Castor.desktop
@@ -77,18 +84,37 @@ install -Dpm0644 packaging/org.siriusos.Castor.Helper.service \
   %{buildroot}%{_datadir}/dbus-1/system-services/org.siriusos.Castor.Helper.service
 install -Dpm0644 packaging/castor-helper.service \
   %{buildroot}%{_unitdir}/castor-helper.service
+install -Dpm0644 packaging/castor-appimage-update.service \
+  %{buildroot}/usr/lib/systemd/user/castor-appimage-update.service
+install -Dpm0644 packaging/castor-appimage-update.timer \
+  %{buildroot}/usr/lib/systemd/user/castor-appimage-update.timer
+install -Dpm0644 packaging/castor-appimage-update.desktop \
+  %{buildroot}/etc/xdg/autostart/castor-appimage-update.desktop
+install -Dpm0644 packaging/castor-flatpak-update.service \
+  %{buildroot}%{_unitdir}/castor-flatpak-update.service
+install -Dpm0644 packaging/castor-flatpak-update.timer \
+  %{buildroot}%{_unitdir}/castor-flatpak-update.timer
+install -Dpm0644 packaging/castor-flatpak-update-user.service \
+  %{buildroot}/usr/lib/systemd/user/castor-flatpak-update-user.service
+install -Dpm0644 packaging/castor-flatpak-update-user.timer \
+  %{buildroot}/usr/lib/systemd/user/castor-flatpak-update-user.timer
+install -Dpm0644 packaging/castor-flatpak-update-user.desktop \
+  %{buildroot}/etc/xdg/autostart/castor-flatpak-update-user.desktop
+install -d %{buildroot}%{_unitdir}/timers.target.wants
+ln -s ../castor-flatpak-update.timer \
+  %{buildroot}%{_unitdir}/timers.target.wants/castor-flatpak-update.timer
 
 %post
-%systemd_post castor-helper.service
+%systemd_post castor-helper.service castor-flatpak-update.service castor-flatpak-update.timer
 update-desktop-database -q %{_datadir}/applications 2>/dev/null || :
 gtk-update-icon-cache -q %{_datadir}/icons/hicolor 2>/dev/null || :
 appstreamcli refresh-cache --force 2>/dev/null || :
 
 %preun
-%systemd_preun castor-helper.service
+%systemd_preun castor-helper.service castor-flatpak-update.service castor-flatpak-update.timer
 
 %postun
-%systemd_postun castor-helper.service
+%systemd_postun castor-helper.service castor-flatpak-update.service castor-flatpak-update.timer
 update-desktop-database -q %{_datadir}/applications 2>/dev/null || :
 gtk-update-icon-cache -q %{_datadir}/icons/hicolor 2>/dev/null || :
 appstreamcli refresh-cache --force 2>/dev/null || :
@@ -96,7 +122,18 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %files
 %{_bindir}/castor
 %{_libexecdir}/castor-helper
+%{_libexecdir}/castor-appimage-update
+%{_libexecdir}/castor-flatpak-update
 %{_unitdir}/castor-helper.service
+/usr/lib/systemd/system/castor-flatpak-update.service
+/usr/lib/systemd/system/castor-flatpak-update.timer
+/usr/lib/systemd/system/timers.target.wants/castor-flatpak-update.timer
+/usr/lib/systemd/user/castor-appimage-update.service
+/usr/lib/systemd/user/castor-appimage-update.timer
+/usr/lib/systemd/user/castor-flatpak-update-user.service
+/usr/lib/systemd/user/castor-flatpak-update-user.timer
+/etc/xdg/autostart/castor-appimage-update.desktop
+/etc/xdg/autostart/castor-flatpak-update-user.desktop
 %{_datadir}/applications/org.siriusos.Castor.desktop
 %{_datadir}/icons/hicolor/scalable/apps/org.siriusos.Castor.svg
 %{_datadir}/icons/hicolor/256x256/apps/org.siriusos.Castor.png
@@ -108,6 +145,12 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %doc README.md
 
 %changelog
+* Wed Dec 30 2026 Jonathon P <jonathon@sirius-os> - 0.5.0-1
+- Add automatic daily AppImage updates through Gear Lever's non-interactive
+  CLI, using a user systemd timer started at login.
+- Add automatic daily Flatpak updates for system and user installations,
+  using system and user systemd timers.
+
 * Mon Dec 28 2026 Jonathon P <jonathon@sirius-os> - 0.4.1-1
 - Use the active session's logind reboot for Restart & Update, avoiding
   a second administrator authentication prompt.

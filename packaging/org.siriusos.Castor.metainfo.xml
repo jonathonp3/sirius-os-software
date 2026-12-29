@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-software</url>
   <releases>
+    <release version="0.5.0" date="2026-12-30">
+      <description><p>Add automatic daily AppImage updates through Gear Lever and automatic daily Flatpak updates for system and user installations, delivered by systemd timers.</p></description>
+    </release>
     <release version="0.4.1" date="2026-12-28">
       <description>
         <p>Restart &amp; Update now uses the active session's normal logind reboot, so applying a staged update does not ask for administrator authentication again. Download &amp; Stage and automatic-upgrade policy changes remain admin-authorized.</p>

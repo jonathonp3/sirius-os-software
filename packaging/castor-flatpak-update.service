@@ -1,0 +1,10 @@
+[Unit]
+Description=Update system Flatpak applications and runtimes
+Documentation=https://github.com/jonathonp3/sirius-os-software
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/castor-flatpak-update --system
+TimeoutStartSec=1h

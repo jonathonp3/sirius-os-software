@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily automatic user Flatpak updates
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30m
+Persistent=true
+Unit=castor-flatpak-update-user.service
+
+[Install]
+WantedBy=timers.target

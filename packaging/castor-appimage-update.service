@@ -1,0 +1,8 @@
+[Unit]
+Description=Update AppImages with Gear Lever
+Documentation=https://github.com/jonathonp3/sirius-os-software
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/castor-appimage-update
+TimeoutStartSec=1h

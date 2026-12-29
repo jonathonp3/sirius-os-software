@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Castor user Flatpak update timer
+Comment=Start the daily user Flatpak update timer
+Exec=/usr/bin/systemctl --user start castor-flatpak-update-user.timer
+Icon=org.siriusos.Castor
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=30

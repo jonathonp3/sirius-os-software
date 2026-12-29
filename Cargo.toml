@@ -1,6 +1,6 @@
 [package]
 name = "castor"
-version = "0.4.1"
+version = "0.5.0"
 default-run = "castor"
 edition = "2024"
 rust-version = "1.92"
@@ -21,6 +21,16 @@ zbus = "5"
 assets = [
   { source = "target/release/castor", dest = "/usr/bin/castor", mode = "755" },
   { source = "target/release/castor-helper", dest = "/usr/libexec/castor-helper", mode = "755" },
+  { source = "packaging/castor-appimage-update", dest = "/usr/libexec/castor-appimage-update", mode = "755" },
+  { source = "packaging/castor-appimage-update.service", dest = "/usr/lib/systemd/user/castor-appimage-update.service", mode = "644" },
+  { source = "packaging/castor-appimage-update.timer", dest = "/usr/lib/systemd/user/castor-appimage-update.timer", mode = "644" },
+  { source = "packaging/castor-appimage-update.desktop", dest = "/etc/xdg/autostart/castor-appimage-update.desktop", mode = "644" },
+  { source = "packaging/castor-flatpak-update", dest = "/usr/libexec/castor-flatpak-update", mode = "755" },
+  { source = "packaging/castor-flatpak-update.service", dest = "/usr/lib/systemd/system/castor-flatpak-update.service", mode = "644" },
+  { source = "packaging/castor-flatpak-update.timer", dest = "/usr/lib/systemd/system/castor-flatpak-update.timer", mode = "644" },
+  { source = "packaging/castor-flatpak-update-user.service", dest = "/usr/lib/systemd/user/castor-flatpak-update-user.service", mode = "644" },
+  { source = "packaging/castor-flatpak-update-user.timer", dest = "/usr/lib/systemd/user/castor-flatpak-update-user.timer", mode = "644" },
+  { source = "packaging/castor-flatpak-update-user.desktop", dest = "/etc/xdg/autostart/castor-flatpak-update-user.desktop", mode = "644" },
   { source = "packaging/org.siriusos.Castor.desktop", dest = "/usr/share/applications/org.siriusos.Castor.desktop", mode = "644" },
   { source = "packaging/org.siriusos.Castor.metainfo.xml", dest = "/usr/share/metainfo/org.siriusos.Castor.metainfo.xml", mode = "644" },
   { source = "packaging/org.siriusos.Castor.svg", dest = "/usr/share/icons/hicolor/scalable/apps/org.siriusos.Castor.svg", mode = "644" },
@@ -33,6 +43,19 @@ assets = [
   { source = "README.md", dest = "/usr/share/doc/castor/README.md", mode = "644", doc = true },
 ]
 
+post_install_script = """
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || :
+    systemctl enable castor-flatpak-update.timer >/dev/null 2>&1 || :
+fi
+"""
+
+post_uninstall_script = """
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable castor-flatpak-update.timer >/dev/null 2>&1 || :
+fi
+"""
+
 [package.metadata.generate-rpm.requires]
 gtk4 = "*"
 libadwaita = "*"
@@ -40,3 +63,4 @@ rpm-ostree = "*"
 flatpak = "*"
 polkit = "*"
 dbus = "*"
+systemd = "*"
