@@ -94,15 +94,14 @@ install -Dpm0644 packaging/castor-flatpak-update.service \
   %{buildroot}%{_unitdir}/castor-flatpak-update.service
 install -Dpm0644 packaging/castor-flatpak-update.timer \
   %{buildroot}%{_unitdir}/castor-flatpak-update.timer
+install -Dpm0644 packaging/90-castor.preset \
+  %{buildroot}/usr/lib/systemd/system-preset/90-castor.preset
 install -Dpm0644 packaging/castor-flatpak-update-user.service \
   %{buildroot}/usr/lib/systemd/user/castor-flatpak-update-user.service
 install -Dpm0644 packaging/castor-flatpak-update-user.timer \
   %{buildroot}/usr/lib/systemd/user/castor-flatpak-update-user.timer
 install -Dpm0644 packaging/castor-flatpak-update-user.desktop \
   %{buildroot}/etc/xdg/autostart/castor-flatpak-update-user.desktop
-install -d %{buildroot}%{_unitdir}/timers.target.wants
-ln -s ../castor-flatpak-update.timer \
-  %{buildroot}%{_unitdir}/timers.target.wants/castor-flatpak-update.timer
 
 %post
 %systemd_post castor-helper.service castor-flatpak-update.service castor-flatpak-update.timer
@@ -127,7 +126,7 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %{_unitdir}/castor-helper.service
 /usr/lib/systemd/system/castor-flatpak-update.service
 /usr/lib/systemd/system/castor-flatpak-update.timer
-/usr/lib/systemd/system/timers.target.wants/castor-flatpak-update.timer
+/usr/lib/systemd/system-preset/90-castor.preset
 /usr/lib/systemd/user/castor-appimage-update.service
 /usr/lib/systemd/user/castor-appimage-update.timer
 /usr/lib/systemd/user/castor-flatpak-update-user.service
@@ -145,6 +144,10 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %doc README.md
 
 %changelog
+* Wed Dec 30 2026 Jonathon P <jonathon@sirius-os> - 0.5.1-1
+- Enable the system Flatpak update timer through the package preset so
+  Fedora's default-disable preset policy does not turn it off.
+
 * Wed Dec 30 2026 Jonathon P <jonathon@sirius-os> - 0.5.0-1
 - Add automatic daily AppImage updates through Gear Lever's non-interactive
   CLI, using a user systemd timer started at login.

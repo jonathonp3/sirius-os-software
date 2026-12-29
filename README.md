@@ -131,7 +131,8 @@ The RPM installs:
 
 The system timer updates system-wide Flatpak applications and runtimes as root.
 The user timer updates per-user Flatpaks without a prompt. The COPR RPM
-enables the system timer; the direct RPM enables it in its install scriptlet.
+enables the system timer through its package preset; the direct RPM enables it
+in its install scriptlet.
 
 Useful checks:
 
@@ -456,5 +457,5 @@ detection: 10 tests total.
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
 - COPR package: `sirius-os-software`
-- Version: `0.5.0`
+- Version: `0.5.1`
 - License: MIT

@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-software</url>
   <releases>
+    <release version="0.5.1" date="2026-12-30">
+      <description><p>Enable the system Flatpak update timer through a package preset so it remains active under Fedora's default-disable preset policy.</p></description>
+    </release>
     <release version="0.5.0" date="2026-12-30">
       <description><p>Add automatic daily AppImage updates through Gear Lever and automatic daily Flatpak updates for system and user installations, delivered by systemd timers.</p></description>
     </release>
