@@ -1,4 +1,4 @@
-name: Castor packages
+name: Castor RPM
 
 on:
   push:
@@ -15,38 +15,6 @@ permissions:
   contents: write
 
 jobs:
-  appimage:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install AppImage build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libgtk-4-dev libadwaita-1-dev pkg-config build-essential \
-            zsync git curl ca-certificates
-
-      - name: Build
-        run: cargo build --release --locked
-
-      - name: Build AppImage
-        env:
-          APPIMAGETOOL: ${{ github.workspace }}/target/appimagetool-x86_64.AppImage
-        run: bash packaging/package-appimage.sh
-
-      - name: Smoke-test AppImage
-        run: ./dist/Castor-*.AppImage --appimage-extract-and-run --version
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: castor-appimage
-          path: dist/Castor-*
-
   rpm:
     runs-on: ubuntu-24.04
     container: registry.fedoraproject.org/fedora:45
@@ -80,15 +48,10 @@ jobs:
           path: target/generate-rpm/*.rpm
 
   publish:
-    needs: [appimage, rpm]
+    needs: [rpm]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: castor-appimage
-          path: dist
 
       - uses: actions/download-artifact@v4
         with:
@@ -98,9 +61,6 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          for image in Castor-*.AppImage; do
-            sha256sum "$image" > "$image.sha256"
-          done
           for rpm in *.rpm; do
             sha256sum "$rpm" > "$rpm.sha256"
           done
@@ -124,7 +84,7 @@ jobs:
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           for asset in $(gh release view latest --json assets --jq '.assets[].name'); do
             case "$asset" in
-              "Castor-${VERSION}.AppImage"|"Castor-${VERSION}.AppImage.zsync"|"Castor-${VERSION}.AppImage.sha256"|castor-${VERSION}-*.rpm|castor-${VERSION}-*.rpm.sha256) ;;
+              castor-${VERSION}-*.rpm|castor-${VERSION}-*.rpm.sha256) ;;
               *) gh release delete-asset latest "$asset" -y || true ;;
             esac
           done

@@ -5,9 +5,9 @@ app. It is a Rust GTK4/libadwaita application that reads the real host state
 from rpm-ostree, RPM, Flatpak, and Gear Lever.
 
 The current milestone makes the **Updates** page actionable through a branded
-Polkit/D-Bus helper service, adds desktop, RPM, and AppImage packaging, and
-automates Flatpak and AppImage updates. Installing or removing packages and
-Flatpaks, repository actions, and the agent remain future work.
+Polkit/D-Bus helper service, adds desktop and RPM packaging, and automates
+Flatpak and AppImage updates. Installing or removing packages and Flatpaks,
+repository actions, and the agent remain future work.
 
 ## Screenshots
 
@@ -65,8 +65,8 @@ automatic-policy changes:
   root. Every method asks `pkcheck` to authorize the caller's system-bus name
   against the branded action `org.siriusos.Castor.manage-updates` with
   `auth_admin_keep` for active local sessions.
-- **AppImage / development build:** no system service is installed, so the GUI
-  falls back to the same helper through `pkexec`.
+- **Development build:** no system service is installed, so the GUI falls back
+  to the same helper through `pkexec`.
 
 Restart & Update does not use the helper. It calls
 `org.freedesktop.login1.Manager.Reboot` in the active user session, the same
@@ -181,8 +181,7 @@ To opt out, mask the timer:
 systemctl --user mask castor-appimage-update.timer
 ```
 
-The Castor AppImage does not install systemd or autostart files; automatic
-Flatpak and AppImage updates are enabled by the RPM installation.
+Automatic Flatpak and AppImage updates are enabled by the RPM installation.
 
 ### Image
 
@@ -200,7 +199,7 @@ Flatpak and AppImage updates are enabled by the RPM installation.
 - Quit with Ctrl+Q
 - About window from the main menu
 - Dedicated `org.siriusos.Castor` icon, desktop entry, and AppStream metadata
-- RPM and AppImage packaging and CI release workflows
+- RPM packaging and CI release workflows
 
 ## Scope and limitations
 
@@ -214,8 +213,6 @@ Not implemented in this prototype:
 - Headless agent mode
 - A dedicated systemd service for automatic background staging outside the
   existing rpm-ostreed timer
-- An AppImage-side branded Polkit prompt; the AppImage uses `pkexec` and its
-  generic prompt because it cannot install system Polkit/D-Bus files
 - An automated VM integration job in CI
 
 The in-app write paths are the update-helper actions and the session reboot.
@@ -280,8 +277,7 @@ Castor has two complementary package paths:
 
 - **COPR source RPM** for normal Fedora/Sirius OS installs and BlueBuild. The
   COPR package is named `sirius-os-software`; the executable remains `castor`.
-- **GitHub releases** for the AppImage, plus a direct prebuilt RPM for offline
-  installs.
+- **GitHub releases** for a direct prebuilt RPM for offline installs.
 
 ### RPM via COPR (recommended for system updates)
 
@@ -375,24 +371,11 @@ systemctl list-timers castor-flatpak-update.timer
 systemctl --user list-timers castor-appimage-update.timer castor-flatpak-update-user.timer
 ```
 
-### AppImage (standalone)
-
-```bash
-cargo build --release --locked
-bash packaging/package-appimage.sh
-```
-
-The AppImage contains the GUI and helper plus desktop, icon, and AppStream
-metadata. It does not install system Polkit/D-Bus files and therefore uses the
-`pkexec` fallback. It also does not install the automatic update timers. Use
-the RPM when the branded system helper and automatic updates are required.
-
 ### CI
 
 - `.github/workflows/ci.yml` runs tests and a debug build.
-- `.github/workflows/castor-release.yml` builds the AppImage on Ubuntu and the
-  direct RPM in a Fedora 45 container, checksums them, and publishes them to
-  the `latest` GitHub release.
+- `.github/workflows/castor-release.yml` builds the direct RPM in a Fedora 45
+  container, checksums it, and publishes it to the `latest` GitHub release.
 - `.github/workflows/copr.yml` builds the source RPM, submits it to COPR, and
   attaches the SRPM to a draft release when a version tag is pushed.
 
