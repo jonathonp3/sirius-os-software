@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-software</url>
   <releases>
+    <release version="0.5.2" date="2026-12-30">
+      <description><p>Apply bundled Sweet and Space-dark libadwaita color overlays automatically and update them when GNOME’s theme or light/dark scheme changes.</p></description>
+    </release>
     <release version="0.5.1" date="2026-12-30">
       <description><p>Enable the system Flatpak update timer through a package preset so it remains active under Fedora's default-disable preset policy.</p></description>
     </release>

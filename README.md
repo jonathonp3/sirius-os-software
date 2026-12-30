@@ -199,6 +199,7 @@ Automatic Flatpak and AppImage updates are enabled by the RPM installation.
 - Quit with Ctrl+Q
 - About window from the main menu
 - Dedicated `org.siriusos.Castor` icon, desktop entry, and AppStream metadata
+- Automatic Sweet and Space-dark libadwaita color overlays matched to GNOME’s GTK theme and light/dark mode
 - RPM packaging and CI release workflows
 
 ## Scope and limitations
@@ -440,5 +441,5 @@ detection: 10 tests total.
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
 - COPR package: `sirius-os-software`
-- Version: `0.5.1`
+- Version: `0.5.2`
 - License: MIT
