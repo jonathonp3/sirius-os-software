@@ -202,6 +202,21 @@ Automatic Flatpak and AppImage updates are enabled by the RPM installation.
 - Automatic Sweet and Space-dark libadwaita color overlays matched to GNOME’s GTK theme and light/dark mode
 - RPM packaging and CI release workflows
 
+## Theme integration
+
+Castor follows GNOME's GTK theme and light/dark color scheme and includes
+bundled libadwaita overlays for the Sweet family and Space-dark. Selecting one
+of those themes with the Quick Theme Switcher extension—or changing
+`gtk-theme` or `color-scheme` another way—updates the open window without a
+restart. There is no per-app switch to enable.
+
+Themes without a bundled overlay use their own libadwaita CSS when present,
+otherwise libadwaita's default colors. Per-user overrides live at
+`~/.local/share/themes/<gtk-theme>/libadwaita/{light,dark}.css`.
+
+See [App theme integration](https://github.com/jonathonp3/sirius-os-themes/blob/main/docs/app-theme-integration.md)
+for the switch flow, bundled variants, and resolution order.
+
 ## Scope and limitations
 
 Not implemented in this prototype:
