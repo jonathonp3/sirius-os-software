@@ -60,6 +60,10 @@ fn run() -> Result<(), String> {
             require_root()?;
             set_automatic_policy(policy)
         }
+        Some("flatpak-update") => {
+            require_root()?;
+            update_system_flatpaks()
+        }
         Some(command) => Err(format!("unknown command {command:?}")),
         None => {
             print_help();
@@ -75,6 +79,7 @@ fn print_help() {
          castor-helper stage-update\n  \
          castor-helper reboot\n  \
          castor-helper set-auto-policy <none|check|stage|apply>\n\n\
+         castor-helper flatpak-update\n\n\
          castor-helper also runs as the root D-Bus service\n  \
          org.siriusos.Castor.Helper when started with --dbus.\n\n\
          This helper must be run as root, normally through pkexec or\n\
@@ -120,6 +125,12 @@ impl HelperService {
         }
         require_polkit(&header).map_err(zbus::fdo::Error::AccessDenied)?;
         set_automatic_policy(policy).map_err(zbus::fdo::Error::Failed)
+    }
+
+    #[zbus(name = "UpdateFlatpaks")]
+    fn update_flatpaks(&self, #[zbus(header)] header: Header<'_>) -> zbus::fdo::Result<()> {
+        require_polkit(&header).map_err(zbus::fdo::Error::AccessDenied)?;
+        update_system_flatpaks().map_err(zbus::fdo::Error::Failed)
     }
 }
 
@@ -212,6 +223,13 @@ fn set_automatic_policy(policy: &str) -> Result<(), String> {
         "enable"
     };
     run_command("systemctl", &[action, "--now", TIMER_UNIT])
+}
+
+fn update_system_flatpaks() -> Result<(), String> {
+    run_command(
+        "flatpak",
+        &["update", "--system", "--noninteractive", "--assumeyes"],
+    )
 }
 
 fn run_command(program: &str, arguments: &[&str]) -> Result<(), String> {

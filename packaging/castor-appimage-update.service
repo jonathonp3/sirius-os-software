@@ -1,5 +1,5 @@
 [Unit]
-Description=Update AppImages with Gear Lever
+Description=Update AppImages with Castor
 Documentation=https://github.com/jonathonp3/sirius-os-software
 
 [Service]

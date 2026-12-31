@@ -4,9 +4,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-const GEARLEVER_APP_ID: &str = "it.mijorus.gearlever";
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Deployment {
     pub image_ref: String,
     pub version: String,
@@ -43,7 +41,7 @@ impl Deployment {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Package {
     pub name: String,
     pub version: String,
@@ -52,7 +50,7 @@ pub struct Package {
     pub layered: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct FlatpakApp {
     pub id: String,
     pub name: String,
@@ -62,7 +60,17 @@ pub struct FlatpakApp {
     pub branch: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FlatpakUpdate {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub branch: String,
+    pub origin: String,
+    pub installation: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct AppImage {
     pub name: String,
     pub path: String,
@@ -70,9 +78,11 @@ pub struct AppImage {
     pub available_version: Option<String>,
     pub manager: Option<String>,
     pub running: bool,
+    pub paused: bool,
+    pub rollback_available: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Inventory {
     pub deployments: Vec<Deployment>,
     pub image_error: Option<String>,
@@ -82,12 +92,11 @@ pub struct Inventory {
     pub flatpaks_error: Option<String>,
     pub appimages: Vec<AppImage>,
     pub appimages_error: Option<String>,
-    pub gearlever_schema_version: Option<u64>,
     pub auto_update_policy: String,
     pub auto_update_timer: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct UpdateCheck {
     pub available: bool,
     pub size: Option<String>,
@@ -116,9 +125,9 @@ pub fn collect_inventory() -> Inventory {
         Err(error) => (Vec::new(), Some(error)),
     };
 
-    let (appimages, gearlever_schema_version, appimages_error) = match read_appimages() {
-        Ok((appimages, schema_version)) => (appimages, schema_version, None),
-        Err(error) => (Vec::new(), None, Some(error)),
+    let (appimages, appimages_error) = match crate::appimages::read_appimages() {
+        Ok(appimages) => (appimages, None),
+        Err(error) => (Vec::new(), Some(error)),
     };
 
     let (auto_update_policy, auto_update_timer) = read_auto_update_state();
@@ -132,7 +141,6 @@ pub fn collect_inventory() -> Inventory {
         flatpaks_error,
         appimages,
         appimages_error,
-        gearlever_schema_version,
         auto_update_policy,
         auto_update_timer,
     }
@@ -272,7 +280,7 @@ pub fn parse_rpm_packages(output: &str, layered: &HashSet<String>) -> Vec<Packag
     packages
 }
 
-fn read_flatpaks() -> Result<Vec<FlatpakApp>, String> {
+pub fn read_flatpaks() -> Result<Vec<FlatpakApp>, String> {
     let output = command_output(
         "flatpak",
         &[
@@ -316,46 +324,44 @@ pub fn parse_flatpak_list(output: &str) -> Vec<FlatpakApp> {
     apps
 }
 
-fn read_appimages() -> Result<(Vec<AppImage>, Option<u64>), String> {
-    let output = command_output(
+pub fn check_flatpak_updates() -> Result<Vec<FlatpakUpdate>, String> {
+    let mut updates = Vec::new();
+    for (installation, flag) in [("system", "--system"), ("user", "--user")] {
+        let output = command_output(
+            "flatpak",
+            &[
+                "remote-ls",
+                "--updates",
+                flag,
+                "--columns=application,name,version,branch,origin",
+            ],
+        )?;
+        for line in output.lines() {
+            let mut fields = line.split('\t');
+            let id = fields.next().unwrap_or_default().to_string();
+            if id.is_empty() {
+                continue;
+            }
+            updates.push(FlatpakUpdate {
+                id,
+                name: fields.next().unwrap_or_default().to_string(),
+                version: fields.next().unwrap_or_default().to_string(),
+                branch: fields.next().unwrap_or_default().to_string(),
+                origin: fields.next().unwrap_or_default().to_string(),
+                installation: installation.to_string(),
+            });
+        }
+    }
+    updates.sort_by_key(|update| update.name.to_lowercase());
+    Ok(updates)
+}
+
+pub fn update_user_flatpaks() -> Result<(), String> {
+    command_output(
         "flatpak",
-        &[
-            "run",
-            "--command=gearlever",
-            GEARLEVER_APP_ID,
-            "--list-installed",
-            "--json",
-        ],
-    )?;
-    parse_gearlever_json(&output)
-}
-
-pub fn parse_gearlever_json(output: &str) -> Result<(Vec<AppImage>, Option<u64>), String> {
-    let value: Value = serde_json::from_str(output)
-        .map_err(|error| format!("invalid Gear Lever JSON: {error}"))?;
-    let schema_version = value.get("schema_version").and_then(Value::as_u64);
-    let installed = value
-        .get("installed")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "Gear Lever JSON did not contain installed AppImages".to_string())?;
-
-    let appimages = installed
-        .iter()
-        .map(|app| AppImage {
-            name: string_field(app, "name"),
-            path: string_field(app, "path"),
-            current_version: optional_string_field(app, "current_version"),
-            available_version: optional_string_field(app, "available_version"),
-            manager: optional_string_field(app, "manager"),
-            running: bool_field(app, "running"),
-        })
-        .collect();
-
-    Ok((appimages, schema_version))
-}
-
-fn optional_string_field(value: &Value, key: &str) -> Option<String> {
-    value.get(key).and_then(Value::as_str).map(str::to_string)
+        &["update", "--user", "--noninteractive", "--assumeyes"],
+    )
+    .map(|_| ())
 }
 
 pub fn check_update() -> Result<UpdateCheck, String> {
@@ -532,31 +538,6 @@ mod tests {
         assert_eq!(apps[0].id, "com.discordapp.Discord");
         assert_eq!(apps[0].origin, "flathub");
         assert_eq!(apps[1].name, "Gear Lever");
-    }
-
-    #[test]
-    fn parses_gearlever_json() {
-        let output = r#"{
-            "schema_version": 1,
-            "installed": [
-                {
-                    "name": "Mira",
-                    "path": "/home/user/.local/appimages/mira.appimage",
-                    "current_version": "0.1.1",
-                    "available_version": null,
-                    "manager": "GithubUpdater",
-                    "running": false
-                }
-            ]
-        }"#;
-        let (apps, schema) = parse_gearlever_json(output).unwrap();
-
-        assert_eq!(schema, Some(1));
-        assert_eq!(apps.len(), 1);
-        assert_eq!(apps[0].name, "Mira");
-        assert_eq!(apps[0].current_version.as_deref(), Some("0.1.1"));
-        assert_eq!(apps[0].manager.as_deref(), Some("GithubUpdater"));
-        assert!(!apps[0].running);
     }
 
     #[test]

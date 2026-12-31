@@ -26,6 +26,9 @@ Requires:       flatpak
 Requires:       polkit
 Requires:       dbus
 Requires:       systemd
+Requires:       7zip
+Requires:       binutils
+Requires:       desktop-file-utils
 
 Source0:        sirius-os-software-%{_castor_source_version}.tar.gz
 Source1:        sirius-os-software-%{_castor_source_version}-vendor.tar.xz
@@ -33,11 +36,11 @@ Source1:        sirius-os-software-%{_castor_source_version}-vendor.tar.xz
 %description
 Castor is the native Software Management application for Sirius OS. It reads
 the current rpm-ostree image and package state, lists installed RPM packages
-and Flatpaks, integrates AppImages through Gear Lever, and manages system
-updates and automatic-upgrade policies through a root D-Bus helper protected
-by Polkit. The packaged user timer keeps Gear Lever-managed AppImages updated
-automatically, and system and user timers update Flatpak applications and
-runtimes.
+and Flatpaks, manages AppImages directly, and manages system updates and
+automatic-upgrade policies through a root D-Bus helper protected by Polkit.
+AppImage updates can be checked and applied manually or by the packaged user
+timer, with snapshots, rollback, and per-app pause state; system and user
+timers update Flatpak applications and runtimes.
 
 The package includes the Castor application, the castor-helper service, the
 branded Polkit action, D-Bus system policy and activation files, the
@@ -141,9 +144,21 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %{_datadir}/dbus-1/system.d/org.siriusos.Castor.Helper.conf
 %{_datadir}/dbus-1/system-services/org.siriusos.Castor.Helper.service
 %license LICENSE
-%doc README.md
+%doc README.md AGENTS.md
 
 %changelog
+* Thu Jan 01 2027 Jonathon P <jonathon@sirius-os> - 0.6.0-1
+- Replace Gear Lever with a native AppImage manager, including install,
+  desktop integration, update checks, manual and scheduled updates,
+  snapshots, rollback, and per-app pause policy.
+- Add Flatpak update checks and manual updates, including an authenticated
+  system update helper operation.
+- Add the headless agent CLI with JSON output and AGENTS.md guidance.
+
+* Wed Dec 30 2026 Jonathon P <jonathon@sirius-os> - 0.5.2-1
+- Apply bundled Sweet and Space-dark libadwaita overlays automatically and
+  track GNOME theme and light/dark scheme changes.
+
 * Wed Dec 30 2026 Jonathon P <jonathon@sirius-os> - 0.5.1-1
 - Enable the system Flatpak update timer through the package preset so
   Fedora's default-disable preset policy does not turn it off.

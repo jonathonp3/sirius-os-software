@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily AppImage updates with Gear Lever
+Description=Daily AppImage updates with Castor
 
 [Timer]
 OnCalendar=daily

@@ -1,13 +1,13 @@
-# Castor — Software Management prototype
+# Castor — Software Management for Sirius OS
 
-**Castor** is a GNOME prototype for the future Sirius OS Software Management
-app. It is a Rust GTK4/libadwaita application that reads the real host state
-from rpm-ostree, RPM, Flatpak, and Gear Lever.
+**Castor** is the native Software Management app for Sirius OS. It is a Rust
+GTK4/libadwaita application that reads host state from rpm-ostree, RPM, and
+Flatpak, manages system updates through a branded Polkit/D-Bus helper, checks
+and updates Flatpaks, and natively manages AppImages without Gear Lever.
 
-The current milestone makes the **Updates** page actionable through a branded
-Polkit/D-Bus helper service, adds desktop and RPM packaging, and automates
-Flatpak and AppImage updates. Installing or removing packages and Flatpaks,
-repository actions, and the agent remain future work.
+The current milestone also exposes Castor’s operations through a headless CLI
+with stable JSON output for agents. Installing or removing RPM packages and
+Flatpaks, repository actions, and AppImage removal remain future work.
 
 ## Screenshots
 
@@ -16,7 +16,8 @@ repository actions, and the agent remain future work.
 ![Castor Installed packages page](screenshots/installed.png)
 
 More live host captures are in `screenshots/`: `flatpaks.png`,
-`appimages.png`, and `image.png`.
+`appimages.png`, and `image.png`. The Flatpak and AppImage captures predate the
+0.6.0 action menus.
 
 ## What is implemented
 
@@ -54,12 +55,14 @@ only these operations:
 - `set-auto-policy <none|check|stage|apply>` — updates
   `/etc/rpm-ostreed.conf`, reloads rpm-ostreed, and enables or disables
   `rpm-ostreed-automatic.timer`
+- `flatpak-update` — runs `flatpak update --system --noninteractive
+  --assumeyes` for the system-wide installation
 
 The helper refuses to run unless it is root. Castor invokes it for staging and
-automatic-policy changes:
+automatic-policy changes, and for system-wide Flatpak updates:
 
 - **RPM install:** the GUI calls the D-Bus methods
-  `org.siriusos.Castor.Helper1.{StageUpdate,SetAutomaticPolicy}` on
+  `org.siriusos.Castor.Helper1.{StageUpdate,SetAutomaticPolicy,UpdateFlatpaks}` on
   `org.siriusos.Castor.Helper`. D-Bus activation starts
   `castor-helper.service`, which runs `/usr/libexec/castor-helper --dbus` as
   root. Every method asks `pkcheck` to authorize the caller's system-bus name
@@ -101,18 +104,94 @@ operation runs instead of reporting a spurious failure.
 
 - Installed Flatpak application inventory
 - Application ID, version, origin, branch, and system/user installation
+- **Check for updates** action that lists available updates for system and
+  user installations in an Available Flatpak updates group
+- **Update all Flatpaks** action; only scopes with available updates are
+  touched. User updates run directly, and system updates use the authenticated
+  `UpdateFlatpaks` helper operation
 - Automatic daily updates for system and user Flatpak installations
-- Read-only display; no install or remove actions
+- No install or remove actions
 
 ### AppImages
 
-- AppImage inventory read through Gear Lever's `--list-installed --json` CLI
-- Current version, update source, available update, and running state when
-  Gear Lever reports them
-- Gear Lever JSON schema version shown in the group description
-- Automatic daily AppImage updates through Gear Lever's non-interactive CLI,
-  delivered by a user systemd timer started at login
-- Read-only display; Gear Lever remains the AppImage manager
+- Native AppImage inventory discovered from installed desktop entries under
+  `~/.local/share/applications`; existing Gear Lever-managed integrations are
+  picked up without migration
+- **Install AppImage…** file picker and **Open With Software** handling for
+  `application/vnd.appimage` and `application/x-appimage`
+- Safe metadata extraction with `7z` for the embedded desktop entry and icon;
+  AppImages are never executed to read their metadata
+- Current version, embedded update-source type, available update, running
+  state, pause state, and rollback availability
+- Update checks for embedded `.upd_info` sources:
+  - `gh-releases-zsync|owner|repo|release|pattern` through the GitHub API,
+    with zsync SHA-1 comparison and asset-size/digest fallback
+  - `zsync|https://…` static zsync update information
+- Manual updates for selected AppImages, with progress and error feedback
+- A snapshot of the previous AppImage is saved before every update; **Roll back
+  selected…** restores the most recent snapshot and can pause automatic updates
+  for the rolled-back apps
+- Per-app pause state. The automatic updater skips paused and currently running
+  AppImages; a successful manual update clears the pause
+- Automatic daily updates delivered by a user systemd timer started at login
+- No AppImage removal action yet; Apps without embedded update information
+  remain listed with **No update source**
+
+Castor’s desktop entry registers it for `application/vnd.appimage` and
+`application/x-appimage`. If Gear Lever is still installed and remains the
+default handler, remove it or make Castor the default explicitly:
+
+```bash
+xdg-mime default org.siriusos.Castor.desktop application/vnd.appimage
+```
+
+### Agent CLI and headless automation
+
+Castor can be driven without starting the GUI. With `--json`, every command
+returns one JSON object on stdout using a stable envelope:
+
+```json
+{"ok": true, "data": {"appimages": []}}
+```
+
+Failures return a nonzero exit status and:
+
+```json
+{"ok": false, "error": "…"}
+```
+
+Commands:
+
+```bash
+castor --json status
+castor --json appimage list
+castor --json appimage check
+castor --json appimage install ~/Downloads/Example.AppImage
+castor --json appimage update --all
+castor --json appimage update /path/to/Example.AppImage
+castor --json appimage rollback --no-pause /path/to/Example.AppImage
+castor --json appimage pause /path/to/Example.AppImage
+castor --json appimage resume /path/to/Example.AppImage
+castor --json flatpak list
+castor --json flatpak check
+castor --json flatpak update --user
+castor --json flatpak update --system
+castor --json system check
+castor --json system stage
+castor --json system reboot
+castor --json system policy stage
+```
+
+`castor <AppImage>` opens the GUI and installs the AppImage as if it had been
+opened with Software. Authenticated commands (`system stage`, `system policy`,
+and `flatpak update --system`) use the same helper and Polkit action as the
+GUI. `system reboot` uses the active session’s logind path.
+Manual AppImage updates clear the selected app’s pause state; `--all` and the
+automatic timer skip paused and running apps.
+
+Legacy automation flags (`--list-appimages`, `--check-appimage-updates`,
+`--update-appimages`, and `--install-appimage`) remain supported. See
+[AGENTS.md](AGENTS.md) for agent-oriented safety and release guidance.
 
 ### Automatic Flatpak updates
 
@@ -155,16 +234,16 @@ systemctl --user mask castor-flatpak-update-user.timer
 The RPM installs:
 
 - `/usr/libexec/castor-appimage-update`, which runs
-  `flatpak run --command=gearlever it.mijorus.gearlever --update --all --yes --force`
+  `castor appimage update --all`
 - `/usr/lib/systemd/user/castor-appimage-update.service`
 - `/usr/lib/systemd/user/castor-appimage-update.timer`, a daily timer with
   `Persistent=true` and a randomized 30-minute delay
 - `/etc/xdg/autostart/castor-appimage-update.desktop`, which starts the timer
   at login
 
-The timer updates every Gear Lever-managed AppImage without prompting and
-includes currently running apps because the wrapper passes `--force`. Gear
-Lever remains the AppImage manager and owns the AppImage files.
+The timer updates every unpaused, Castor-managed AppImage without prompting,
+skips currently running AppImages, and keeps the previous version as a
+rollback snapshot before replacing a file. It does not use Gear Lever.
 
 Useful checks:
 
@@ -195,6 +274,8 @@ Automatic Flatpak and AppImage updates are enabled by the RPM installation.
 - `AdwNavigationSplitView` sidebar and page headers
 - Native `AdwHeaderBar`, menu, About window, `AdwPreferencesPage` groups,
   `AdwActionRow` rows, search entry, and list states
+- Flatpak and AppImage action menus, selectable AppImage rows, and live
+  update/rollback/pause status rows
 - Refresh all data with the header action, main menu, or F5 / Ctrl+R
 - Quit with Ctrl+Q
 - About window from the main menu
@@ -219,22 +300,24 @@ for the switch flow, bundled variants, and resolution order.
 
 ## Scope and limitations
 
-Not implemented in this prototype:
+Not implemented:
 
 - Installing or removing RPM packages and layered packages
 - Searching remote Fedora/RPM Fusion repositories
 - Installing or removing Flatpaks
-- Installing or removing AppImages
+- Removing AppImages
+- Update checking for AppImages without embedded GitHub/zsync update
+  information
 - Repository management
-- Headless agent mode
 - A dedicated systemd service for automatic background staging outside the
   existing rpm-ostreed timer
 - An automated VM integration job in CI
 
-The in-app write paths are the update-helper actions and the session reboot.
-The package also installs the automatic Flatpak and AppImage update timers
-described above. Installing or removing packages, Flatpaks, and AppImages
-remains read-only in the GUI.
+The in-app write paths are system update staging and policy changes, system
+Flatpak updates, AppImage installation/update/rollback/pause, and the session
+reboot. The package also installs the automatic Flatpak and AppImage update
+timers described above. Installing or removing packages and Flatpaks remains
+read-only in the GUI, and AppImage removal is not implemented.
 
 ## Data sources
 
@@ -247,11 +330,14 @@ remains read-only in the GUI.
 | RPM inventory | `rpm -qa --qf ...` |
 | Layered package names | rpm-ostree deployment fields |
 | Flatpak applications | `flatpak list --app --columns=...` |
-| AppImages | `flatpak run --command=gearlever it.mijorus.gearlever --list-installed --json` |
+| Available Flatpak updates | `flatpak remote-ls --updates --system/--user ...` |
+| AppImages | Desktop entries under `~/.local/share/applications`; metadata and `.upd_info` via `7z`/`readelf` |
+| AppImage update checks | Embedded `gh-releases-zsync` through the GitHub API or `zsync\|URL` |
 | Automatic Flatpak updates | `castor-flatpak-update*.timer` -> `flatpak update --noninteractive --assumeyes` |
-| Automatic AppImage updates | `castor-appimage-update.timer` -> `castor-appimage-update.service` -> Gear Lever `--update --all --yes --force` |
+| Automatic AppImage updates | `castor-appimage-update.timer` -> `castor-appimage-update.service` -> `castor appimage update --all` |
 | Stage update | D-Bus `StageUpdate`, or `pkexec castor-helper stage-update` |
-| Staged restart | GUI: session logind `Reboot`; CLI: `pkexec castor-helper reboot` |
+| Staged restart | GUI/CLI: session logind `Reboot`; helper-owned `reboot` remains for tooling |
+| System Flatpak update | D-Bus `UpdateFlatpaks`, or `pkexec castor-helper flatpak-update` |
 | Automatic policy | D-Bus `SetAutomaticPolicy`, or `pkexec castor-helper set-auto-policy` |
 | Helper authorization | `pkcheck --action-id org.siriusos.Castor.manage-updates --system-bus-name ... --allow-user-interaction` |
 
@@ -263,12 +349,14 @@ Build dependencies on Fedora:
 sudo dnf install gtk4-devel libadwaita-devel pkgconf-pkg-config rust cargo
 ```
 
-Runtime tools used by the prototype:
+Runtime tools:
 
 - `rpm-ostree`
 - `rpm`
 - `flatpak`
-- Gear Lever Flatpak (`it.mijorus.gearlever`)
+- `7zip` (`7z`) for safe AppImage metadata extraction
+- `binutils` (`readelf`) for reading embedded AppImage update information
+- `desktop-file-utils` for refreshing the desktop database after integration
 - `systemctl`
 - `polkit` (`pkexec`, `pkcheck`) with a Polkit authentication agent for update
   actions
@@ -397,64 +485,57 @@ systemctl --user list-timers castor-appimage-update.timer castor-flatpak-update-
 
 ## Live verification
 
-The screenshots and host read checks were run against the current BlueBuild
-rpm-ostree host. At capture time the shell displayed:
+Host read checks were run against the current BlueBuild rpm-ostree host. At
+capture time the shell displayed:
 
 - a custom BlueBuild image and two deployments
 - an available image update reported by rpm-ostree
-- 1,968 installed RPM packages with zero local layers
+- 1,987 installed RPM packages
 - 34 installed Flatpak applications
-- 19 AppImages registered with Gear Lever (JSON schema 1)
+- 9 AppImages discovered from existing desktop integrations without Gear Lever
+- 1 available image update, 4 AppImage updates, and 3 Flatpak updates
 
-Update actions were validated against the real D-Bus/Polkit path in a disposable
-Fedora Silverblue VM, not on this host. The test VM was a clean Silverblue
-44.20261003.0 copy; the local F45 RPM was replaced for the VM run by a
-compatible RPM built from the same source in a Fedora 44 container. The RPM was
-layered with rpm-ostree and the VM was booted into the new deployment. Verified:
+The native AppImage install, update, rollback, and pause paths were exercised
+in an isolated home directory using real AppImage copies:
 
-- D-Bus activation started `castor-helper.service` as root and
-  `busctl introspect` showed `StageUpdate`, `Reboot`, and `SetAutomaticPolicy`
-- `pkaction` showed the branded action with the expected message, icon, vendor,
-  and `auth_admin_keep` setting
-- a non-root D-Bus method call was rejected with access denied by Polkit
-- a temporary VM-only Polkit rule allowing that user made the same non-root call
-  succeed; the rule was removed afterward
-- a root D-Bus call to `SetAutomaticPolicy("stage")` updated
-  `/etc/rpm-ostreed.conf` and enabled `rpm-ostreed-automatic.timer`
-- the helper's `StageUpdate` D-Bus method triggered a real ostree update and the
-  VM reached a staged 44.20261227.0 deployment (448 upgraded, 6 removed, 2
-  added); the `busctl` test client timed out before the upgrade finished, while
-  the upgrade continued and completed in the helper
-- switching the VM to SELinux enforcing and triggering a fresh D-Bus
-  activation still allowed `SetAutomaticPolicy` to complete; the service ran in
-  `unconfined_service_t` and no new AVC denials were recorded
+- ArtCraft installed with a generated launcher and icon; the native scanner
+  found it with its desktop version and GitHub update source.
+- Deneb checked, updated from 0.3.120 to 0.3.121, and retained the previous
+  file as a snapshot.
+- Rollback restored the exact original SHA-1 and set the per-app pause flag.
+- A scheduled update skipped the paused app; a manual update resumed it and
+  cleared the pause.
+- Flatpak update checks returned the host's three system updates; the
+  user-scope update path ran as a verified no-op. The system Flatpak update
+  path goes through the authenticated helper and was not triggered on this
+  host.
 
-The host's `/etc/rpm-ostreed.conf`, deployments, and automatic-update settings
-were not modified by this validation. The disposable VM is separate from the
-host.
-
-The widget/update-action UI was also tested with a fake `pkexec` that recorded
-helper arguments. That verified the confirmation dialogs, the Download & Stage
-busy/refresh flow, automatic-policy selection, and the automatic-reboot
-cancellation path.
+The existing privileged helper path was validated in a disposable Fedora
+Silverblue VM for `StageUpdate`, `Reboot`, and `SetAutomaticPolicy`: D-Bus
+activation, Polkit authorization and denial, policy updates, a real staged
+ostree deployment, and SELinux enforcement were exercised. The new
+`UpdateFlatpaks` operation uses the same Polkit check and command wrapper but
+has not yet been repeated through Polkit in that VM.
 
 The test suite covers rpm-ostree deployment JSON, layered package
-classification, Flatpak columns, Gear Lever JSON, update-check output,
-automatic-update policy parsing, helper policy editing, and staged-deployment
-detection: 10 tests total.
+classification, Flatpak columns, update-check output, automatic-update policy
+parsing, helper policy editing, staged-deployment detection, AppImage
+update-info and zsync parsing, desktop `Exec` rewriting, AppImage state,
+wildcard matching, and safe naming: 19 tests total.
 
 ## Next steps
 
 1. Add package layering and repository management.
 2. Add Flatpak install/remove actions.
-3. Add the headless agent interface and packaging for the BlueBuild image.
-4. Add an automated VM test that installs the RPM and exercises the D-Bus/Polkit
-   actions in CI.
+3. Add AppImage removal and optional update-source management beyond embedded
+   GitHub/zsync metadata.
+4. Add an automated VM test that installs the RPM and exercises the existing
+   and new D-Bus/Polkit helper actions in CI.
 
 ## Identity
 
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
 - COPR package: `sirius-os-software`
-- Version: `0.5.2`
+- Version: `0.6.0`
 - License: MIT

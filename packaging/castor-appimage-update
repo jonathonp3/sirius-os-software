@@ -1,16 +1,5 @@
 #!/bin/sh
-# Update all Gear Lever-managed AppImages without user interaction.
+# Update all unpaused, Castor-managed AppImages without user interaction.
 set -eu
 
-if ! command -v flatpak >/dev/null 2>&1; then
-    echo "castor-appimage-update: flatpak is not installed; skipping" >&2
-    exit 0
-fi
-
-if ! flatpak info it.mijorus.gearlever >/dev/null 2>&1; then
-    echo "castor-appimage-update: Gear Lever is not installed; skipping" >&2
-    exit 0
-fi
-
-exec flatpak run --command=gearlever it.mijorus.gearlever \
-    --update --all --yes --force
+exec /usr/bin/castor appimage update --all

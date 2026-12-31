@@ -1,3 +1,4 @@
+mod appimages;
 mod backend;
 
 use std::cell::{Cell, RefCell};
@@ -15,7 +16,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use backend::{AppImage, Deployment, FlatpakApp, Inventory, UpdateCheck};
+use backend::{AppImage, Deployment, FlatpakApp, FlatpakUpdate, Inventory, UpdateCheck};
 
 const APP_ID: &str = "org.siriusos.Castor";
 const APP_NAME: &str = "Castor";
@@ -47,6 +48,7 @@ const POLICY_LABELS: [&str; 4] = [
 
 thread_local! {
     static CURRENT_UI: RefCell<Option<Rc<Ui>>> = const { RefCell::new(None) };
+    static PENDING_APPIMAGE_FILES: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
     static THEME_OVERLAY_PROVIDER: RefCell<Option<gtk::CssProvider>> =
         const { RefCell::new(None) };
     static THEME_MATCHING_INSTALLED: Cell<bool> = const { Cell::new(false) };
@@ -71,7 +73,9 @@ const BUNDLED_THEMES: &[BundledTheme] = &[
     },
     BundledTheme {
         name: "Sweet-Ambar-Blue",
-        light: Some(include_str!("../themes/libadwaita/Sweet-Ambar-Blue/light.css")),
+        light: Some(include_str!(
+            "../themes/libadwaita/Sweet-Ambar-Blue/light.css"
+        )),
         dark: include_str!("../themes/libadwaita/Sweet-Ambar-Blue/dark.css"),
     },
     BundledTheme {
@@ -110,10 +114,7 @@ fn theme_overlay_dirs() -> Vec<PathBuf> {
 }
 
 fn safe_theme_name(theme_name: &str) -> bool {
-    !theme_name.is_empty()
-        && theme_name != "."
-        && theme_name != ".."
-        && !theme_name.contains('/')
+    !theme_name.is_empty() && theme_name != "." && theme_name != ".." && !theme_name.contains('/')
 }
 
 fn find_theme_directory_overlay_in(
@@ -152,9 +153,7 @@ fn bundled_theme(theme_name: &str, dark: bool) -> Option<&'static str> {
 }
 
 fn system_theme_overlay(theme_name: &str, dark: bool) -> Option<String> {
-    if let Some(path) =
-        find_theme_directory_overlay_in(&theme_overlay_dirs(), theme_name, dark)
-    {
+    if let Some(path) = find_theme_directory_overlay_in(&theme_overlay_dirs(), theme_name, dark) {
         if let Ok(css) = std::fs::read_to_string(path) {
             return Some(css);
         }
@@ -165,7 +164,9 @@ fn system_theme_overlay(theme_name: &str, dark: bool) -> Option<String> {
 fn update_system_theme_overlay(settings: &gio::Settings) {
     let theme_name = settings.string("gtk-theme");
     let css = system_theme_overlay(&theme_name, adw::StyleManager::default().is_dark());
-    let Some(display) = gtk::gdk::Display::default() else { return };
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
     THEME_OVERLAY_PROVIDER.with(|slot| {
         if let Some(previous) = slot.borrow_mut().take() {
             gtk::style_context_remove_provider_for_display(&display, &previous);
@@ -206,6 +207,13 @@ enum Event {
         operation: OperationKind,
         result: Result<(), String>,
     },
+    AppImageCheck(Result<Vec<appimages::AppImageUpdate>, String>),
+    AppImageOperation {
+        operation: AppImageOperation,
+        result: Result<String, String>,
+    },
+    FlatpakCheck(Result<Vec<FlatpakUpdate>, String>),
+    FlatpakOperation(Result<String, String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,11 +221,27 @@ enum OperationKind {
     StageUpdate,
     Reboot,
     SetAutoPolicy(String),
+    FlatpakUpdate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppImageOperation {
+    Install,
+    Update,
+    Rollback,
+    Pause,
+    Resume,
 }
 
 struct PackageRow {
     row: adw::ActionRow,
     haystack: String,
+}
+
+struct AppImageRow {
+    row: adw::ActionRow,
+    checkbox: gtk::CheckButton,
+    path: String,
 }
 
 struct Ui {
@@ -262,20 +286,529 @@ struct Ui {
 
     flatpak_group: adw::PreferencesGroup,
     flatpak_rows: RefCell<Vec<adw::ActionRow>>,
+    flatpak_status_row: adw::ActionRow,
+    flatpak_status_spinner: gtk::Spinner,
+    flatpak_menu_button: gtk::MenuButton,
+    flatpak_updates_group: adw::PreferencesGroup,
+    flatpak_update_rows: RefCell<Vec<adw::ActionRow>>,
+    flatpak_busy: Cell<bool>,
 
     appimage_group: adw::PreferencesGroup,
-    appimage_rows: RefCell<Vec<adw::ActionRow>>,
+    appimage_status_row: adw::ActionRow,
+    appimage_status_spinner: gtk::Spinner,
+    appimage_menu_button: gtk::MenuButton,
+    appimage_rows: RefCell<Vec<AppImageRow>>,
+    appimage_busy: Cell<bool>,
+    appimage_pending_selection: RefCell<Vec<String>>,
 }
 
 fn main() -> glib::ExitCode {
-    if std::env::args().any(|argument| argument == "--version") {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.iter().any(|argument| argument == "--version") {
         println!("castor {}", env!("CARGO_PKG_VERSION"));
         return glib::ExitCode::SUCCESS;
     }
+    if let Some(exit) = run_cli(&arguments) {
+        return exit;
+    }
 
-    let application = adw::Application::builder().application_id(APP_ID).build();
+    let application = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
     application.connect_activate(activate);
+    application.connect_open(|application, files, hint| {
+        open_appimage_files(application, files, hint);
+    });
     application.run()
+}
+
+fn run_cli(arguments: &[String]) -> Option<glib::ExitCode> {
+    let json = arguments.iter().any(|argument| argument == "--json");
+    let args: Vec<String> = arguments
+        .iter()
+        .filter(|argument| *argument != "--json")
+        .cloned()
+        .collect();
+    let Some(command) = args.first().map(String::as_str) else {
+        return None;
+    };
+    if matches!(command, "--help" | "-h" | "help") {
+        print_cli_help();
+        return Some(glib::ExitCode::SUCCESS);
+    }
+    if args.iter().any(|argument| argument == "--list-appimages") {
+        return Some(cli_appimage_list(json));
+    }
+    if args
+        .iter()
+        .any(|argument| argument == "--check-appimage-updates")
+    {
+        return Some(cli_appimage_check(json));
+    }
+    if args.iter().any(|argument| argument == "--update-appimages") {
+        return Some(cli_appimage_update(&[], true, json));
+    }
+    if let Some(index) = args
+        .iter()
+        .position(|argument| argument == "--install-appimage")
+    {
+        let paths = args[index + 1..].to_vec();
+        return Some(cli_appimage_install(&paths, json));
+    }
+
+    match command {
+        "appimage" => Some(cli_appimage(&args[1..], json)),
+        "flatpak" => Some(cli_flatpak(&args[1..], json)),
+        "status" => Some(cli_status(json)),
+        "system" => Some(cli_system(&args[1..], json)),
+        _ => None,
+    }
+}
+
+fn cli_appimage(arguments: &[String], json: bool) -> glib::ExitCode {
+    let Some(command) = arguments.first().map(String::as_str) else {
+        return cli_error(json, "appimage requires a subcommand");
+    };
+    match command {
+        "help" | "--help" | "-h" => {
+            println!(
+                "Usage: castor [--json] appimage <list|check|install|update|rollback|pause|resume> [options] [paths]\n\n\
+                 Commands:\n  \
+                 list                         List installed AppImages\n  \
+                 check                        Check all AppImages for updates\n  \
+                 install <path>...            Install and integrate AppImages\n  \
+                 update --all                 Update all unpaused AppImages\n  \
+                 update <path>...             Manually update selected AppImages\n  \
+                 rollback [--no-pause] <path>...\n                               Restore snapshots (pause by default)\n  \
+                 pause <path>...              Pause automatic updates\n  \
+                 resume <path>...             Resume automatic updates"
+            );
+            glib::ExitCode::SUCCESS
+        }
+        "list" => cli_appimage_list(json),
+        "check" => cli_appimage_check(json),
+        "install" => cli_appimage_install(&arguments[1..], json),
+        "update" => {
+            let all = arguments.iter().any(|argument| argument == "--all");
+            let paths = cli_path_arguments(&arguments[1..]);
+            if all && !paths.is_empty() {
+                return cli_error(json, "appimage update accepts either --all or paths");
+            }
+            if !all && paths.is_empty() {
+                return cli_error(json, "appimage update requires --all or one or more paths");
+            }
+            cli_appimage_update(&paths, all, json)
+        }
+        "rollback" => {
+            let no_pause = arguments.iter().any(|argument| argument == "--no-pause");
+            let paths = cli_path_arguments(&arguments[1..]);
+            if paths.is_empty() {
+                return cli_error(json, "appimage rollback requires at least one path");
+            }
+            match appimages::rollback_appimages(&paths, !no_pause) {
+                Ok(rolled_back) => {
+                    if json {
+                        cli_json(serde_json::json!({
+                            "rolled_back": rolled_back,
+                            "paused": !no_pause,
+                        }))
+                    } else {
+                        for path in rolled_back {
+                            println!("{path}");
+                        }
+                        glib::ExitCode::SUCCESS
+                    }
+                }
+                Err(error) => cli_error(json, &error),
+            }
+        }
+        "pause" | "resume" => {
+            let paused = command == "pause";
+            let paths = cli_path_arguments(&arguments[1..]);
+            if paths.is_empty() {
+                return cli_error(json, "appimage pause/resume requires at least one path");
+            }
+            match appimages::set_paused(&paths, paused) {
+                Ok(()) => {
+                    if json {
+                        cli_json(serde_json::json!({"paths": paths, "paused": paused}))
+                    } else {
+                        println!("{}", if paused { "paused" } else { "resumed" });
+                        glib::ExitCode::SUCCESS
+                    }
+                }
+                Err(error) => cli_error(json, &error),
+            }
+        }
+        other => cli_error(json, &format!("unknown appimage subcommand {other:?}")),
+    }
+}
+
+fn cli_flatpak(arguments: &[String], json: bool) -> glib::ExitCode {
+    let Some(command) = arguments.first().map(String::as_str) else {
+        return cli_error(json, "flatpak requires a subcommand");
+    };
+    match command {
+        "help" | "--help" | "-h" => {
+            println!(
+                "Usage: castor [--json] flatpak <list|check|update> [--user] [--system]\n\n\
+                 Commands:\n  \
+                 list                         List installed Flatpak applications\n  \
+                 check                        List available Flatpak updates\n  \
+                 update                       Update all available Flatpaks\n\n\
+                 With no scope flags, update checks both user and system installations and\n\
+                 updates only the scopes that have updates."
+            );
+            glib::ExitCode::SUCCESS
+        }
+        "list" => match backend::read_flatpaks() {
+            Ok(apps) => {
+                if json {
+                    cli_json(serde_json::json!({"flatpaks": apps}))
+                } else {
+                    for app in apps {
+                        println!(
+                            "{}\t{}\t{}\t{}\t{}",
+                            app.id, app.name, app.version, app.origin, app.installation
+                        );
+                    }
+                    glib::ExitCode::SUCCESS
+                }
+            }
+            Err(error) => cli_error(json, &error),
+        },
+        "check" => match backend::check_flatpak_updates() {
+            Ok(updates) => {
+                if json {
+                    cli_json(serde_json::json!({"updates": updates}))
+                } else {
+                    for update in updates {
+                        println!(
+                            "{}\t{}\t{}\t{}\t{}",
+                            update.id,
+                            update.name,
+                            update.version,
+                            update.origin,
+                            update.installation
+                        );
+                    }
+                    glib::ExitCode::SUCCESS
+                }
+            }
+            Err(error) => cli_error(json, &error),
+        },
+        "update" => {
+            let explicit_user = arguments.iter().any(|argument| argument == "--user");
+            let explicit_system = arguments.iter().any(|argument| argument == "--system");
+            let want_user = explicit_user || !explicit_system;
+            let want_system = explicit_system || !explicit_user;
+            let result = (|| {
+                let updates = backend::check_flatpak_updates()?;
+                let mut updated = Vec::new();
+                let mut errors = Vec::new();
+                if want_user && updates.iter().any(|update| update.installation == "user") {
+                    match backend::update_user_flatpaks() {
+                        Ok(()) => updated.push("user"),
+                        Err(error) => errors.push(format!("user installation: {error}")),
+                    }
+                }
+                if want_system && updates.iter().any(|update| update.installation == "system") {
+                    match execute_privileged(
+                        &OperationKind::FlatpakUpdate,
+                        &["flatpak-update".to_string()],
+                    ) {
+                        Ok(()) => updated.push("system"),
+                        Err(error) => errors.push(format!("system installation: {error}")),
+                    }
+                }
+                if errors.is_empty() {
+                    Ok(updated)
+                } else {
+                    Err(errors.join("; "))
+                }
+            })();
+            match result {
+                Ok(updated) => {
+                    if json {
+                        cli_json(serde_json::json!({"updated": updated}))
+                    } else {
+                        if updated.is_empty() {
+                            println!("No Flatpak updates available");
+                        } else {
+                            println!("Updated {}", updated.join(", "));
+                        }
+                        glib::ExitCode::SUCCESS
+                    }
+                }
+                Err(error) => cli_error(json, &error),
+            }
+        }
+        other => cli_error(json, &format!("unknown flatpak subcommand {other:?}")),
+    }
+}
+
+fn cli_appimage_list(json: bool) -> glib::ExitCode {
+    match appimages::read_appimages() {
+        Ok(apps) => {
+            if json {
+                cli_json(serde_json::json!({"appimages": apps}))
+            } else {
+                for app in apps {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        app.name,
+                        app.path,
+                        app.current_version.unwrap_or_default(),
+                        app.manager.unwrap_or_default()
+                    );
+                }
+                glib::ExitCode::SUCCESS
+            }
+        }
+        Err(error) => cli_error(json, &error),
+    }
+}
+
+fn cli_status(json: bool) -> glib::ExitCode {
+    let inventory = backend::collect_inventory();
+    if json {
+        return cli_json(serde_json::json!({"inventory": inventory}));
+    }
+    let deployments = inventory.deployments.len();
+    let booted = inventory
+        .deployments
+        .iter()
+        .find(|deployment| deployment.booted);
+    if let Some(deployment) = booted {
+        println!(
+            "Image: {} {}",
+            deployment.image_display(),
+            deployment.version
+        );
+    }
+    println!(
+        "Deployments: {deployments}\nPackages: {}\nFlatpaks: {}\nAppImages: {}",
+        inventory.packages.len(),
+        inventory.flatpaks.len(),
+        inventory.appimages.len()
+    );
+    println!(
+        "Automatic system policy: {} ({})",
+        inventory.auto_update_policy, inventory.auto_update_timer
+    );
+    for error in [
+        inventory.image_error,
+        inventory.packages_error,
+        inventory.flatpaks_error,
+        inventory.appimages_error,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        eprintln!("castor: {error}");
+    }
+    glib::ExitCode::SUCCESS
+}
+
+fn cli_system(arguments: &[String], json: bool) -> glib::ExitCode {
+    let Some(command) = arguments.first().map(String::as_str) else {
+        return cli_error(json, "system requires a subcommand");
+    };
+    match command {
+        "help" | "--help" | "-h" => {
+            println!(
+                "Usage: castor [--json] system <check|stage|reboot|policy> [policy]\n\n\
+                 Commands:\n  \
+                 check                        Check for an rpm-ostree image update\n  \
+                 stage                        Download and stage the image update (authenticated)\n  \
+                 reboot                       Restart into a staged update\n  \
+                 policy <none|check|stage|apply>\n                               Set the rpm-ostreed automatic-update policy (authenticated)"
+            );
+            glib::ExitCode::SUCCESS
+        }
+        "check" => match backend::check_update() {
+            Ok(check) => {
+                if json {
+                    cli_json(serde_json::json!({"update": check}))
+                } else if check.available {
+                    println!("Update available");
+                    if let Some(size) = check.size {
+                        println!("Size: {size}");
+                    }
+                    if let Some(layers) = check.layers {
+                        println!("Layers: {layers}");
+                    }
+                    glib::ExitCode::SUCCESS
+                } else {
+                    println!("No image update available");
+                    glib::ExitCode::SUCCESS
+                }
+            }
+            Err(error) => cli_error(json, &error),
+        },
+        "stage" => {
+            match execute_privileged(&OperationKind::StageUpdate, &["stage-update".to_string()]) {
+                Ok(()) => {
+                    if json {
+                        cli_json(serde_json::json!({"staged": true}))
+                    } else {
+                        println!("System update staged");
+                        glib::ExitCode::SUCCESS
+                    }
+                }
+                Err(error) => cli_error(json, &error),
+            }
+        }
+        "reboot" => match execute_privileged(&OperationKind::Reboot, &["reboot".to_string()]) {
+            Ok(()) => {
+                if json {
+                    cli_json(serde_json::json!({"reboot_requested": true}))
+                } else {
+                    println!("Reboot requested");
+                    glib::ExitCode::SUCCESS
+                }
+            }
+            Err(error) => cli_error(json, &error),
+        },
+        "policy" => {
+            let Some(policy) = arguments.get(1).map(String::as_str) else {
+                return cli_error(json, "system policy requires none, check, stage, or apply");
+            };
+            if !POLICY_VALUES.contains(&policy) {
+                return cli_error(json, &format!("unknown automatic-update policy {policy:?}"));
+            }
+            let arguments = ["set-auto-policy".to_string(), policy.to_string()];
+            match execute_privileged(
+                &OperationKind::SetAutoPolicy(policy.to_string()),
+                &arguments,
+            ) {
+                Ok(()) => {
+                    if json {
+                        cli_json(serde_json::json!({"policy": policy}))
+                    } else {
+                        println!("Automatic update policy set to {policy}");
+                        glib::ExitCode::SUCCESS
+                    }
+                }
+                Err(error) => cli_error(json, &error),
+            }
+        }
+        other => cli_error(json, &format!("unknown system subcommand {other:?}")),
+    }
+}
+
+fn cli_appimage_check(json: bool) -> glib::ExitCode {
+    match appimages::check_updates() {
+        Ok(updates) => {
+            if json {
+                cli_json(serde_json::json!({"updates": updates}))
+            } else {
+                for update in updates {
+                    println!(
+                        "{}\t{}",
+                        update.path,
+                        update
+                            .version
+                            .unwrap_or_else(|| "update available".to_string())
+                    );
+                }
+                glib::ExitCode::SUCCESS
+            }
+        }
+        Err(error) => cli_error(json, &error),
+    }
+}
+
+fn cli_appimage_update(paths: &[String], all: bool, json: bool) -> glib::ExitCode {
+    let result = if all {
+        appimages::update_all()
+    } else {
+        appimages::update_appimages(paths, true)
+    };
+    match result {
+        Ok(updated) => {
+            if json {
+                cli_json(serde_json::json!({"updated": updated}))
+            } else {
+                for update in updated {
+                    println!("{update}");
+                }
+                glib::ExitCode::SUCCESS
+            }
+        }
+        Err(error) => cli_error(json, &error),
+    }
+}
+
+fn cli_appimage_install(paths: &[String], json: bool) -> glib::ExitCode {
+    if paths.is_empty() {
+        return cli_error(json, "appimage install requires at least one path");
+    }
+    let mut installed = Vec::new();
+    for path in paths {
+        match appimages::install_appimage(Path::new(path)) {
+            Ok(app) => installed.push(app),
+            Err(error) => return cli_error(json, &error),
+        }
+    }
+    if json {
+        cli_json(serde_json::json!({"appimages": installed}))
+    } else {
+        for app in installed {
+            println!("{}\t{}", app.name, app.path);
+        }
+        glib::ExitCode::SUCCESS
+    }
+}
+
+fn cli_path_arguments(arguments: &[String]) -> Vec<String> {
+    arguments
+        .iter()
+        .filter(|argument| !argument.starts_with("--"))
+        .cloned()
+        .collect()
+}
+
+fn cli_json(data: serde_json::Value) -> glib::ExitCode {
+    match serde_json::to_string_pretty(&serde_json::json!({"ok": true, "data": data})) {
+        Ok(text) => {
+            println!("{text}");
+            glib::ExitCode::SUCCESS
+        }
+        Err(error) => cli_error(true, &format!("could not encode JSON: {error}")),
+    }
+}
+
+fn cli_error(json: bool, message: &str) -> glib::ExitCode {
+    if json {
+        match serde_json::to_string(&serde_json::json!({"ok": false, "error": message})) {
+            Ok(text) => println!("{text}"),
+            Err(_) => eprintln!("castor: {message}"),
+        }
+    } else {
+        eprintln!("castor: {message}");
+    }
+    glib::ExitCode::FAILURE
+}
+
+fn print_cli_help() {
+    println!(
+        "Castor {}\n\n\
+         Usage:\n  \
+         castor [--json] appimage <list|check|install|update|rollback|pause|resume> ...\n  \
+         castor [--json] flatpak <list|check|update> ...\n  \
+         castor [--json] status\n  \
+         castor [--json] system <check|stage|reboot|policy> ...\n  \
+         castor <AppImage>            Open an AppImage with Castor\n  \
+         castor                        Start the GUI\n\n\
+         --json emits a stable {{\"ok\": true, \"data\": ...}} result and\n\
+         {{\"ok\": false, \"error\": ...}} on failure. Commands never prompt\n\
+         except where system authorization is required. See AGENTS.md.\n\n\
+         Legacy flags --list-appimages, --check-appimage-updates,\n\
+         --update-appimages, and --install-appimage remain supported.",
+        env!("CARGO_PKG_VERSION")
+    );
 }
 
 fn activate(application: &adw::Application) {
@@ -287,7 +820,22 @@ fn activate(application: &adw::Application) {
     install_system_theme_matching();
     let ui = Ui::new(application);
     ui.window.present();
-    CURRENT_UI.with(|slot| *slot.borrow_mut() = Some(ui));
+    CURRENT_UI.with(|slot| *slot.borrow_mut() = Some(ui.clone()));
+    ui.install_pending_appimage_files();
+}
+
+fn open_appimage_files(application: &adw::Application, files: &[gio::File], _hint: &str) {
+    let paths: Vec<PathBuf> = files.iter().filter_map(|file| file.path()).collect();
+    if paths.is_empty() {
+        return;
+    }
+    PENDING_APPIMAGE_FILES.with(|slot| slot.borrow_mut().extend(paths));
+    let existing = CURRENT_UI.with(|slot| slot.borrow().clone());
+    if let Some(ui) = existing {
+        ui.install_pending_appimage_files();
+    } else {
+        activate(application);
+    }
 }
 
 fn action_row(title: &str, subtitle: &str) -> adw::ActionRow {
@@ -470,16 +1018,55 @@ impl Ui {
         let flatpak_group = adw::PreferencesGroup::new();
         flatpak_group.set_title("Installed Flatpak applications");
         flatpak_group.set_description(Some("Loading Flatpak applications…"));
+        let flatpak_actions_menu = gio::Menu::new();
+        flatpak_actions_menu.append(Some("Check for updates"), Some("win.flatpak-check"));
+        flatpak_actions_menu.append(Some("Update all Flatpaks"), Some("win.flatpak-update"));
+        let flatpak_menu_button = gtk::MenuButton::new();
+        flatpak_menu_button.set_icon_name("open-menu-symbolic");
+        flatpak_menu_button.set_tooltip_text(Some("Flatpak actions"));
+        flatpak_menu_button.set_menu_model(Some(&flatpak_actions_menu));
+        flatpak_group.set_header_suffix(Some(&flatpak_menu_button));
+        let flatpak_status_row = action_row("Status", "Ready");
+        let flatpak_status_spinner = gtk::Spinner::new();
+        flatpak_status_spinner.set_valign(gtk::Align::Center);
+        flatpak_status_spinner.set_size_request(16, 16);
+        flatpak_status_spinner.set_visible(false);
+        flatpak_status_row.add_suffix(&flatpak_status_spinner);
+        flatpak_group.add(&flatpak_status_row);
         flatpaks_page.add(&flatpak_group);
+        let flatpak_updates_group = adw::PreferencesGroup::new();
+        flatpak_updates_group.set_title("Available Flatpak updates");
+        flatpak_updates_group.set_visible(false);
+        flatpaks_page.add(&flatpak_updates_group);
         let flatpak_rows = RefCell::new(Vec::<adw::ActionRow>::new());
+        let flatpak_update_rows = RefCell::new(Vec::<adw::ActionRow>::new());
 
         // AppImages page
         let appimages_page = adw::PreferencesPage::new();
         let appimage_group = adw::PreferencesGroup::new();
         appimage_group.set_title("Installed AppImages");
-        appimage_group.set_description(Some("Loading Gear Lever data…"));
+        appimage_group.set_description(Some("Loading AppImages…"));
+        let appimage_actions_menu = gio::Menu::new();
+        appimage_actions_menu.append(Some("Install AppImage…"), Some("win.appimage-install"));
+        appimage_actions_menu.append(Some("Check for updates"), Some("win.appimage-check"));
+        appimage_actions_menu.append(Some("Update selected"), Some("win.appimage-update"));
+        appimage_actions_menu.append(Some("Roll back selected…"), Some("win.appimage-rollback"));
+        appimage_actions_menu.append(Some("Pause selected updates"), Some("win.appimage-pause"));
+        appimage_actions_menu.append(Some("Resume selected updates"), Some("win.appimage-resume"));
+        let appimage_menu_button = gtk::MenuButton::new();
+        appimage_menu_button.set_icon_name("open-menu-symbolic");
+        appimage_menu_button.set_tooltip_text(Some("AppImage actions"));
+        appimage_menu_button.set_menu_model(Some(&appimage_actions_menu));
+        appimage_group.set_header_suffix(Some(&appimage_menu_button));
+        let appimage_status_row = action_row("Status", "Select AppImages for actions");
+        let appimage_status_spinner = gtk::Spinner::new();
+        appimage_status_spinner.set_valign(gtk::Align::Center);
+        appimage_status_spinner.set_size_request(16, 16);
+        appimage_status_spinner.set_visible(false);
+        appimage_status_row.add_suffix(&appimage_status_spinner);
+        appimage_group.add(&appimage_status_row);
         appimages_page.add(&appimage_group);
-        let appimage_rows = RefCell::new(Vec::<adw::ActionRow>::new());
+        let appimage_rows = RefCell::new(Vec::<AppImageRow>::new());
 
         // Image page
         let image_page = adw::PreferencesPage::new();
@@ -650,8 +1237,19 @@ impl Ui {
             package_rows,
             flatpak_group,
             flatpak_rows,
+            flatpak_status_row,
+            flatpak_status_spinner,
+            flatpak_menu_button,
+            flatpak_updates_group,
+            flatpak_update_rows,
+            flatpak_busy: Cell::new(false),
             appimage_group,
+            appimage_status_row,
+            appimage_status_spinner,
+            appimage_menu_button,
             appimage_rows,
+            appimage_busy: Cell::new(false),
+            appimage_pending_selection: RefCell::new(Vec::new()),
         });
 
         ui.wire(application);
@@ -723,6 +1321,55 @@ impl Ui {
             window.close();
         });
 
+        let weak = Rc::downgrade(self);
+        add_window_action(&self.window, "appimage-install", move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.choose_appimage_file();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        add_window_action(&self.window, "appimage-check", move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.start_appimage_update_check();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        add_window_action(&self.window, "appimage-update", move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.start_appimage_update();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        add_window_action(&self.window, "appimage-rollback", move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.prompt_appimage_rollback();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        add_window_action(&self.window, "appimage-pause", move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_selected_appimages_paused(true);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        add_window_action(&self.window, "appimage-resume", move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_selected_appimages_paused(false);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        add_window_action(&self.window, "flatpak-check", move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.start_flatpak_update_check();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        add_window_action(&self.window, "flatpak-update", move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.start_flatpak_update();
+            }
+        });
+
         application.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
         application.set_accels_for_action("win.quit", &["<Control>q"]);
     }
@@ -781,6 +1428,412 @@ impl Ui {
         });
     }
 
+    fn selected_appimage_paths(&self) -> Vec<String> {
+        self.appimage_rows
+            .borrow()
+            .iter()
+            .filter(|row| row.checkbox.is_active())
+            .map(|row| row.path.clone())
+            .collect()
+    }
+
+    fn begin_appimage_busy(&self, message: &str) -> bool {
+        if self.appimage_busy.replace(true) {
+            return false;
+        }
+        self.appimage_menu_button.set_sensitive(false);
+        self.appimage_status_spinner.set_visible(true);
+        self.appimage_status_spinner.set_spinning(true);
+        self.appimage_status_row.set_subtitle(message);
+        true
+    }
+
+    fn end_appimage_busy(&self) {
+        self.appimage_busy.set(false);
+        self.appimage_menu_button.set_sensitive(true);
+        self.appimage_status_spinner.set_spinning(false);
+        self.appimage_status_spinner.set_visible(false);
+    }
+
+    fn start_appimage_update_check(self: &Rc<Self>) {
+        if !self.begin_appimage_busy("Checking AppImage update sources…") {
+            return;
+        }
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = appimages::check_updates();
+            let _ = sender.send(Event::AppImageCheck(result));
+        });
+    }
+
+    fn start_appimage_update(self: &Rc<Self>) {
+        let paths = self.selected_appimage_paths();
+        if paths.is_empty() {
+            self.appimage_status_row
+                .set_subtitle("Select one or more AppImages first");
+            return;
+        }
+        if !self.begin_appimage_busy("Updating selected AppImages…") {
+            return;
+        }
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = appimages::update_appimages(&paths, true)
+                .map(|updated| format!("Updated {} AppImage(s)", updated.len()));
+            let _ = sender.send(Event::AppImageOperation {
+                operation: AppImageOperation::Update,
+                result,
+            });
+        });
+    }
+
+    fn set_selected_appimages_paused(self: &Rc<Self>, paused: bool) {
+        let paths = self.selected_appimage_paths();
+        if paths.is_empty() {
+            self.appimage_status_row
+                .set_subtitle("Select one or more AppImages first");
+            return;
+        }
+        let message = if paused {
+            "Pausing automatic updates for selected AppImages…"
+        } else {
+            "Resuming automatic updates for selected AppImages…"
+        };
+        if !self.begin_appimage_busy(message) {
+            return;
+        }
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = appimages::set_paused(&paths, paused).map(|_| {
+                if paused {
+                    "Automatic updates paused".to_string()
+                } else {
+                    "Automatic updates resumed".to_string()
+                }
+            });
+            let _ = sender.send(Event::AppImageOperation {
+                operation: if paused {
+                    AppImageOperation::Pause
+                } else {
+                    AppImageOperation::Resume
+                },
+                result,
+            });
+        });
+    }
+
+    fn prompt_appimage_rollback(self: &Rc<Self>) {
+        let paths = self.selected_appimage_paths();
+        if paths.is_empty() {
+            self.appimage_status_row
+                .set_subtitle("Select one or more AppImages first");
+            return;
+        }
+        if self.appimage_busy.get() {
+            return;
+        }
+        let dialog = adw::MessageDialog::new(
+            Some(&self.window),
+            Some("Roll back selected AppImages?"),
+            Some(
+                "Castor will replace each selected AppImage with its most recent snapshot. Close running AppImages before continuing.",
+            ),
+        );
+        dialog.set_modal(true);
+        let pause =
+            gtk::CheckButton::with_label("Pause automatic updates until I manually update them");
+        pause.set_active(true);
+        pause.set_margin_top(12);
+        dialog.set_extra_child(Some(&pause));
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("rollback", "Roll Back");
+        dialog.set_response_appearance("rollback", adw::ResponseAppearance::Destructive);
+        dialog.set_close_response("cancel");
+        dialog.set_default_response(Some("cancel"));
+
+        let weak = Rc::downgrade(self);
+        let pause_for_response = pause.clone();
+        dialog.connect_response(None, move |dialog, response| {
+            let pause_updates = pause_for_response.is_active();
+            dialog.close();
+            if response != "rollback" {
+                return;
+            }
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if !ui.begin_appimage_busy("Rolling back selected AppImages…") {
+                return;
+            }
+            let paths = paths.clone();
+            let sender = ui.sender.clone();
+            thread::spawn(move || {
+                let result = appimages::rollback_appimages(&paths, pause_updates)
+                    .map(|rolled_back| format!("Rolled back {} AppImage(s)", rolled_back.len()));
+                let _ = sender.send(Event::AppImageOperation {
+                    operation: AppImageOperation::Rollback,
+                    result,
+                });
+            });
+        });
+        dialog.present();
+    }
+
+    fn choose_appimage_file(self: &Rc<Self>) {
+        if self.appimage_busy.get() {
+            return;
+        }
+        let chooser = gtk::FileDialog::new();
+        chooser.set_title("Install AppImage");
+        chooser.set_modal(true);
+        let weak = Rc::downgrade(self);
+        chooser.open(
+            Some(&self.window),
+            None::<&gio::Cancellable>,
+            move |result| {
+                let Ok(file) = result else {
+                    return;
+                };
+                let Some(path) = file.path() else {
+                    return;
+                };
+                if let Some(ui) = weak.upgrade() {
+                    ui.start_appimage_install(vec![path]);
+                }
+            },
+        );
+    }
+
+    fn start_appimage_install(self: &Rc<Self>, paths: Vec<PathBuf>) {
+        if paths.is_empty() || !self.begin_appimage_busy("Installing AppImage…") {
+            return;
+        }
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let mut installed = Vec::new();
+            for path in &paths {
+                match appimages::install_appimage(path) {
+                    Ok(app) => installed.push(app.name),
+                    Err(error) => {
+                        let _ = sender.send(Event::AppImageOperation {
+                            operation: AppImageOperation::Install,
+                            result: Err(error),
+                        });
+                        return;
+                    }
+                }
+            }
+            let _ = sender.send(Event::AppImageOperation {
+                operation: AppImageOperation::Install,
+                result: Ok(format!("Installed {}", installed.join(", "))),
+            });
+        });
+    }
+
+    fn install_pending_appimage_files(self: &Rc<Self>) {
+        if self.appimage_busy.get() {
+            return;
+        }
+        let paths: Vec<PathBuf> =
+            PENDING_APPIMAGE_FILES.with(|slot| slot.borrow_mut().drain(..).collect());
+        if !paths.is_empty() {
+            self.start_appimage_install(paths);
+        }
+    }
+
+    fn finish_appimage_check(
+        self: &Rc<Self>,
+        result: Result<Vec<appimages::AppImageUpdate>, String>,
+    ) {
+        self.end_appimage_busy();
+        match result {
+            Ok(updates) => {
+                let selected = self.selected_appimage_paths();
+                self.appimage_pending_selection.replace(selected);
+                let summary = if updates.is_empty() {
+                    "No AppImage updates available".to_string()
+                } else {
+                    format!("{} AppImage update(s) available", updates.len())
+                };
+                self.appimage_status_row.set_subtitle(&summary);
+                self.refresh();
+            }
+            Err(error) => {
+                self.appimage_status_row
+                    .set_subtitle(&format!("Update check failed: {error}"));
+                show_error(&self.window, "AppImage update check failed", &error);
+            }
+        }
+        self.install_pending_appimage_files();
+    }
+
+    fn finish_appimage_operation(
+        self: &Rc<Self>,
+        operation: AppImageOperation,
+        result: Result<String, String>,
+    ) {
+        self.end_appimage_busy();
+        match result {
+            Ok(message) => {
+                self.appimage_status_row.set_subtitle(&message);
+                self.refresh();
+            }
+            Err(error) => {
+                let heading = match operation {
+                    AppImageOperation::Install => "AppImage installation failed",
+                    AppImageOperation::Update => "AppImage update failed",
+                    AppImageOperation::Rollback => "AppImage rollback failed",
+                    AppImageOperation::Pause | AppImageOperation::Resume => {
+                        "AppImage update policy failed"
+                    }
+                };
+                self.appimage_status_row
+                    .set_subtitle(&format!("Failed: {error}"));
+                show_error(&self.window, heading, &error);
+            }
+        }
+        self.install_pending_appimage_files();
+    }
+
+    fn begin_flatpak_busy(&self, message: &str) -> bool {
+        if self.flatpak_busy.replace(true) {
+            return false;
+        }
+        self.flatpak_menu_button.set_sensitive(false);
+        self.flatpak_status_spinner.set_visible(true);
+        self.flatpak_status_spinner.set_spinning(true);
+        self.flatpak_status_row.set_subtitle(message);
+        true
+    }
+
+    fn end_flatpak_busy(&self) {
+        self.flatpak_busy.set(false);
+        self.flatpak_menu_button.set_sensitive(true);
+        self.flatpak_status_spinner.set_spinning(false);
+        self.flatpak_status_spinner.set_visible(false);
+    }
+
+    fn start_flatpak_update_check(self: &Rc<Self>) {
+        if !self.begin_flatpak_busy("Checking Flatpak updates…") {
+            return;
+        }
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = backend::check_flatpak_updates();
+            let _ = sender.send(Event::FlatpakCheck(result));
+        });
+    }
+
+    fn start_flatpak_update(self: &Rc<Self>) {
+        if !self.begin_flatpak_busy("Updating Flatpaks…") {
+            return;
+        }
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = (|| {
+                let updates = backend::check_flatpak_updates()?;
+                let update_user = updates.iter().any(|update| update.installation == "user");
+                let update_system = updates.iter().any(|update| update.installation == "system");
+                if !update_user && !update_system {
+                    return Ok("No Flatpak updates available".to_string());
+                }
+                let mut errors = Vec::new();
+                if update_user {
+                    if let Err(error) = backend::update_user_flatpaks() {
+                        errors.push(format!("user installation: {error}"));
+                    }
+                }
+                if update_system {
+                    if let Err(error) = execute_privileged(
+                        &OperationKind::FlatpakUpdate,
+                        &["flatpak-update".to_string()],
+                    ) {
+                        errors.push(format!("system installation: {error}"));
+                    }
+                }
+                if errors.is_empty() {
+                    Ok("Flatpaks updated".to_string())
+                } else {
+                    Err(errors.join("; "))
+                }
+            })();
+            let _ = sender.send(Event::FlatpakOperation(result));
+        });
+    }
+
+    fn finish_flatpak_check(self: &Rc<Self>, result: Result<Vec<FlatpakUpdate>, String>) {
+        self.end_flatpak_busy();
+        match result {
+            Ok(updates) => {
+                let summary = if updates.is_empty() {
+                    "No Flatpak updates available".to_string()
+                } else {
+                    format!("{} Flatpak update(s) available", updates.len())
+                };
+                self.flatpak_status_row.set_subtitle(&summary);
+                self.apply_flatpak_updates(&updates);
+            }
+            Err(error) => {
+                self.flatpak_status_row
+                    .set_subtitle(&format!("Flatpak update check failed: {error}"));
+                show_error(&self.window, "Flatpak update check failed", &error);
+            }
+        }
+    }
+
+    fn finish_flatpak_update(self: &Rc<Self>, result: Result<String, String>) {
+        self.end_flatpak_busy();
+        match result {
+            Ok(message) => {
+                self.flatpak_status_row.set_subtitle(&message);
+                self.apply_flatpak_updates(&[]);
+                self.refresh();
+                self.start_flatpak_update_check();
+            }
+            Err(error) => {
+                self.flatpak_status_row
+                    .set_subtitle(&format!("Flatpak update failed: {error}"));
+                show_error(&self.window, "Flatpak update failed", &error);
+                self.refresh();
+            }
+        }
+    }
+
+    fn apply_flatpak_updates(&self, updates: &[FlatpakUpdate]) {
+        clear_group_rows(&self.flatpak_updates_group, &self.flatpak_update_rows);
+        if updates.is_empty() {
+            self.flatpak_updates_group.set_visible(false);
+            return;
+        }
+        self.flatpak_updates_group.set_visible(true);
+        for update in updates {
+            let mut parts = Vec::new();
+            if !update.id.is_empty() {
+                parts.push(update.id.clone());
+            }
+            if !update.version.is_empty() {
+                parts.push(format!("Version {}", update.version));
+            }
+            if !update.branch.is_empty() {
+                parts.push(update.branch.clone());
+            }
+            if !update.origin.is_empty() {
+                parts.push(update.origin.clone());
+            }
+            if !update.installation.is_empty() {
+                parts.push(update.installation.clone());
+            }
+            let title = if update.name.is_empty() {
+                &update.id
+            } else {
+                &update.name
+            };
+            let row = action_row(title, &parts.join(" · "));
+            self.flatpak_updates_group.add(&row);
+            self.flatpak_update_rows.borrow_mut().push(row);
+        }
+    }
+
     fn handle_event(self: &Rc<Self>, event: Event) {
         match event {
             Event::Inventory(inventory) => self.apply_inventory(inventory),
@@ -788,6 +1841,12 @@ impl Ui {
             Event::OperationFinished { operation, result } => {
                 self.finish_operation(operation, result);
             }
+            Event::AppImageCheck(result) => self.finish_appimage_check(result),
+            Event::AppImageOperation { operation, result } => {
+                self.finish_appimage_operation(operation, result);
+            }
+            Event::FlatpakCheck(result) => self.finish_flatpak_check(result),
+            Event::FlatpakOperation(result) => self.finish_flatpak_update(result),
         }
     }
 
@@ -979,6 +2038,7 @@ impl Ui {
                 self.auto_timer_row
                     .set_subtitle("Applying automatic upgrade policy…");
             }
+            OperationKind::FlatpakUpdate => {}
         }
 
         let sender = self.sender.clone();
@@ -1003,6 +2063,7 @@ impl Ui {
                 self.auto_timer_row
                     .set_subtitle(&timer_state_label(&self.current_timer.borrow()));
             }
+            OperationKind::FlatpakUpdate => {}
         }
 
         match result {
@@ -1023,6 +2084,7 @@ impl Ui {
                     self.current_policy.replace(policy);
                     self.refresh();
                 }
+                OperationKind::FlatpakUpdate => {}
             },
             Err(error) => {
                 match &operation {
@@ -1032,6 +2094,7 @@ impl Ui {
                     OperationKind::StageUpdate | OperationKind::Reboot => {
                         self.refresh();
                     }
+                    OperationKind::FlatpakUpdate => {}
                 }
                 self.refresh_update_action_button();
                 show_error(&self.window, "System update failed", &error);
@@ -1340,33 +2403,37 @@ impl Ui {
     }
 
     fn apply_appimages(&self, inventory: &Inventory) {
-        clear_group_rows(&self.appimage_group, &self.appimage_rows);
+        let old_rows: Vec<AppImageRow> = self.appimage_rows.borrow_mut().drain(..).collect();
+        for old in old_rows {
+            self.appimage_group.remove(&old.row);
+        }
 
         if let Some(error) = &inventory.appimages_error {
             self.appimage_group
-                .set_description(Some(&format!("Could not read Gear Lever data: {error}")));
+                .set_description(Some(&format!("Could not read AppImages: {error}")));
             return;
         }
 
         if inventory.appimages.is_empty() {
             self.appimage_group
-                .set_description(Some("No AppImages are registered with Gear Lever."));
+                .set_description(Some("No AppImages are managed by Castor."));
+            self.appimage_pending_selection.borrow_mut().clear();
             return;
         }
-
-        let schema = inventory
-            .gearlever_schema_version
-            .map(|version| format!(" (JSON schema {version})"))
-            .unwrap_or_default();
         self.appimage_group.set_description(Some(&format!(
-            "{} AppImages registered with Gear Lever{schema}.",
+            "{} AppImages managed by Castor. Select one or more for actions.",
             inventory.appimages.len()
         )));
+        let pending = self.appimage_pending_selection.borrow().clone();
         for app in &inventory.appimages {
             let row = appimage_row(app);
-            self.appimage_group.add(&row);
+            if pending.iter().any(|path| path == &app.path) {
+                row.checkbox.set_active(true);
+            }
+            self.appimage_group.add(&row.row);
             self.appimage_rows.borrow_mut().push(row);
         }
+        self.appimage_pending_selection.borrow_mut().clear();
     }
 }
 
@@ -1400,7 +2467,7 @@ fn flatpak_row(app: &FlatpakApp) -> adw::ActionRow {
     action_row(title, &subtitle)
 }
 
-fn appimage_row(app: &AppImage) -> adw::ActionRow {
+fn appimage_row(app: &AppImage) -> AppImageRow {
     let mut parts = Vec::new();
     if let Some(version) = &app.current_version {
         parts.push(format!("Version {version}"));
@@ -1418,12 +2485,28 @@ fn appimage_row(app: &AppImage) -> adw::ActionRow {
     if app.running {
         parts.push("Running".to_string());
     }
+    if app.paused {
+        parts.push("Updates paused".to_string());
+    }
+    if app.rollback_available {
+        parts.push("Rollback available".to_string());
+    }
 
     let row = action_row(&app.name, &parts.join(" · "));
     if !app.path.is_empty() {
         row.set_tooltip_text(Some(&app.path));
     }
-    row
+    let checkbox = gtk::CheckButton::new();
+    checkbox.set_valign(gtk::Align::Center);
+    checkbox.set_tooltip_text(Some("Select for AppImage actions"));
+    let accessible_label = format!("Select {}", app.name);
+    checkbox.update_property(&[gtk::accessible::Property::Label(&accessible_label)]);
+    row.add_suffix(&checkbox);
+    AppImageRow {
+        row,
+        checkbox,
+        path: app.path.clone(),
+    }
 }
 
 fn add_window_action(window: &adw::ApplicationWindow, name: &str, callback: impl Fn() + 'static) {
@@ -1599,6 +2682,13 @@ fn execute_dbus_operation(operation: &OperationKind) -> Result<(), String> {
             "SetAutomaticPolicy",
             &policy.as_str(),
         ),
+        OperationKind::FlatpakUpdate => connection.call_method(
+            Some(HELPER_DBUS_NAME),
+            HELPER_DBUS_PATH,
+            Some(HELPER_DBUS_INTERFACE),
+            "UpdateFlatpaks",
+            &(),
+        ),
     };
 
     reply.map(|_| ()).map_err(format_dbus_error)
@@ -1628,7 +2718,7 @@ fn show_about(parent: &adw::ApplicationWindow) {
     about.set_application_icon(icon_name);
     about.set_developer_name("Sirius OS");
     about.set_version(env!("CARGO_PKG_VERSION"));
-    about.set_comments("Read-only Software Management prototype for Sirius OS.");
+    about.set_comments("Software Management for Sirius OS.");
     about.set_website("https://github.com/jonathonp3/sirius-os-software");
     about.add_link(
         "Source code",
