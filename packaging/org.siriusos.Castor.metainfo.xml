@@ -22,6 +22,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-software</url>
   <releases>
+    <release version="0.6.4" date="2027-01-01">
+      <description><p>Fix AppImage launcher Exec lines to keep desktop field codes unquoted, preventing empty arguments when GNOME launches an app with no file. Repair existing malformed launchers at startup.</p></description>
+    </release>
     <release version="0.6.3" date="2027-01-01">
       <description><p>Fix AppImage icon extraction for icon names containing dots and symlinked .DirIcon entries. Validate extracted image bytes so launcher icons are real PNG/SVG files instead of pointer text.</p></description>
     </release>

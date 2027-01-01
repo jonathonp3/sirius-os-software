@@ -42,6 +42,10 @@ the headless `castor` CLI with JSON output.
    removes desktop/icon/state integration. Do not remove a running AppImage.
    Snapshot deletion is the destructive default; use `--keep-snapshots` when a
    backup should survive.
+8. **Never quote desktop field codes.** `%U`, `%F`, `%u`, and `%f` must remain
+   unquoted in generated `Exec` lines; quoted field codes expand to an empty
+   argument when GNOME launches an AppImage with no file. Castor repairs older
+   launchers at startup.
 7. **Do not run a global formatter over pre-existing code.** Format only the
    code you changed. The repository has existing formatting that a global
    `cargo fmt` would churn.
@@ -134,6 +138,8 @@ agent unless authorization is arranged.
   root desktop entry and icon via `7z`, and writes a desktop file with
   `DESKTOPINTEGRATION=1`. Icon names keep non-image dotted suffixes, `.DirIcon`
   pointer files are resolved, and extracted bytes must look like an image.
+- `repair_desktop_exec_field_codes` rewrites older AppImage launchers whose
+  `Exec` field codes were quoted; it runs at Castor startup.
 - Update sources come from `.upd_info`: `gh-releases-zsync` via the GitHub API
   (with zsync SHA-1 and size/digest checks) and `zsync|https://…` static files.
   Apps without embedded update information show `No update source`.

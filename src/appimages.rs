@@ -1342,6 +1342,72 @@ fn launch_arguments(exec: &str) -> Vec<String> {
     tokens[index..].to_vec()
 }
 
+fn desktop_argument_has_field_code(argument: &str) -> bool {
+    let bytes = argument.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 1 < bytes.len() {
+            let code = bytes[index + 1];
+            if code == b'%' {
+                index += 2;
+                continue;
+            }
+            if matches!(
+                code,
+                b'f' | b'F'
+                    | b'u'
+                    | b'U'
+                    | b'd'
+                    | b'D'
+                    | b'n'
+                    | b'N'
+                    | b'i'
+                    | b'c'
+                    | b'k'
+                    | b'v'
+                    | b'm'
+            ) {
+                return true;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+fn quote_desktop_argument(argument: &str) -> String {
+    if desktop_argument_has_field_code(argument) {
+        argument.to_string()
+    } else {
+        shell_words::quote(argument).into_owned()
+    }
+}
+
+fn normalize_desktop_exec(exec: &str) -> String {
+    match shell_words::split(exec) {
+        Ok(tokens) => {
+            let mut normalized = Vec::new();
+            let mut command_started = false;
+            for token in tokens {
+                if !command_started {
+                    if token == "env"
+                        || (token.contains('=')
+                            && !token.starts_with('/')
+                            && !token.starts_with('-'))
+                    {
+                        normalized.push(token);
+                        continue;
+                    }
+                    command_started = true;
+                }
+                normalized.push(quote_desktop_argument(&token));
+            }
+            normalized.join(" ")
+        }
+        Err(_) => exec.to_string(),
+    }
+}
+
 fn rewrite_desktop(content: &str, updates: &[(&str, &str)]) -> String {
     let mut result = String::new();
     let mut in_main = false;
@@ -1435,6 +1501,40 @@ fn unique_appimage_path(directory: &Path, name: &str, version: Option<&str>) -> 
         }
         index += 1;
     }
+}
+
+pub fn repair_desktop_exec_field_codes() -> Result<usize, String> {
+    let mut repaired = 0;
+    for (desktop_path, content) in installed_desktop_entries()? {
+        let values = desktop_values(&content);
+        if values.get("Hidden").is_some_and(|value| value == "true") {
+            continue;
+        }
+        if desktop_appimage_reference(&values).is_none() {
+            continue;
+        }
+        let Some(exec) = values.get("Exec") else {
+            continue;
+        };
+        let normalized = normalize_desktop_exec(exec);
+        if normalized == *exec {
+            continue;
+        }
+        let updated = rewrite_desktop(&content, &[("Exec", normalized.as_str())]);
+        let temporary = desktop_path.with_extension("desktop.tmp");
+        fs::write(&temporary, updated)
+            .map_err(|error| format!("could not write desktop entry: {error}"))?;
+        fs::rename(&temporary, &desktop_path)
+            .map_err(|error| format!("could not replace desktop entry: {error}"))?;
+        repaired += 1;
+    }
+    if repaired > 0 {
+        let _ = Command::new("update-desktop-database")
+            .arg(applications_dir())
+            .arg("-q")
+            .status();
+    }
+    Ok(repaired)
 }
 
 pub fn install_appimage(source: &Path) -> Result<AppImage, String> {
@@ -1532,7 +1632,7 @@ fn build_exec(path: &Path, desktop: &str) -> String {
     command.extend(arguments);
     let command = command
         .iter()
-        .map(|argument| shell_words::quote(argument).into_owned())
+        .map(|argument| quote_desktop_argument(argument))
         .collect::<Vec<_>>()
         .join(" ");
     format!("env DESKTOPINTEGRATION=1 {command}")
@@ -1635,6 +1735,31 @@ mod tests {
         assert!(output.contains("X-AppImage-Version=1.2.3"));
         assert!(output.contains("[Desktop Action Foo]"));
         assert!(output.contains("Exec=AppRun --action"));
+    }
+
+    #[test]
+    fn generated_exec_keeps_field_codes_unquoted() {
+        let desktop = "[Desktop Entry]\nName=Demo\nExec=AppRun --no-sandbox %U\n";
+        assert_eq!(
+            build_exec(Path::new("/tmp/Demo.AppImage"), desktop),
+            "env DESKTOPINTEGRATION=1 /tmp/Demo.AppImage --no-sandbox %U"
+        );
+    }
+
+    #[test]
+    fn repairs_quoted_field_codes_in_existing_exec_lines() {
+        assert_eq!(
+            normalize_desktop_exec("env DESKTOPINTEGRATION=1 /tmp/Demo.AppImage '%U'"),
+            "env DESKTOPINTEGRATION=1 /tmp/Demo.AppImage %U"
+        );
+        assert_eq!(
+            normalize_desktop_exec("env DESKTOPINTEGRATION=1 /tmp/Demo.AppImage --no-sandbox '%U'"),
+            "env DESKTOPINTEGRATION=1 /tmp/Demo.AppImage --no-sandbox %U"
+        );
+        assert_eq!(
+            normalize_desktop_exec("env DESKTOPINTEGRATION=1 /tmp/Demo.AppImage %U"),
+            "env DESKTOPINTEGRATION=1 /tmp/Demo.AppImage %U"
+        );
     }
 
     #[test]

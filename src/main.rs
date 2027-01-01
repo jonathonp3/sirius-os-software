@@ -311,6 +311,7 @@ fn main() -> glib::ExitCode {
         println!("castor {}", env!("CARGO_PKG_VERSION"));
         return glib::ExitCode::SUCCESS;
     }
+    let _ = appimages::repair_desktop_exec_field_codes();
     if let Some(exit) = run_cli(&arguments) {
         return exit;
     }

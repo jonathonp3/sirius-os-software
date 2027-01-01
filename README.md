@@ -127,6 +127,8 @@ operation runs instead of reporting a spurious failure.
 - Launcher icon extraction keeps dotted icon names such as
   `ai.storyteller.artcraft-launcher`, resolves `.DirIcon` pointer files, and
   validates image bytes before writing the icon
+- Generated desktop `Exec` lines keep `%U`/`%F` field codes unquoted, and
+  startup repairs older AppImage launchers whose field codes were quoted
 - Current version, embedded update-source type, available update, running
   state, pause state, rollback availability, and saved-snapshot state
 - Update checks for embedded `.upd_info` sources:
@@ -559,8 +561,8 @@ classification, Flatpak columns, update-check output, automatic-update policy
 parsing, helper policy editing, staged-deployment detection, AppImage
 update-info and zsync parsing, desktop `Exec` rewriting, AppImage state,
 wildcard matching, safe naming, backward-compatible AppImage state loading,
-icon-name and image-format handling, and AppImage drop-path parsing: 23 tests
-total.
+icon-name and image-format handling, desktop field-code quoting, and AppImage
+drop-path parsing: 25 tests total.
 
 ## Next steps
 
@@ -575,5 +577,5 @@ total.
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
 - COPR package: `sirius-os-software`
-- Version: `0.6.3`
+- Version: `0.6.4`
 - License: MIT
