@@ -23,6 +23,13 @@ pub struct AppImageUpdate {
     pub version: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AppImageSnapshot {
+    pub app_path: String,
+    pub snapshot_path: String,
+    pub version: Option<String>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct StateFile {
     #[serde(default)]
@@ -37,6 +44,8 @@ struct AppRecord {
     available_version: Option<String>,
     #[serde(default)]
     snapshot: Option<SnapshotRecord>,
+    #[serde(default)]
+    saved_snapshot: Option<SnapshotRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,6 +261,12 @@ pub fn read_appimages() -> Result<Vec<AppImage>, String> {
             .snapshot
             .as_ref()
             .is_some_and(|snapshot| Path::new(&snapshot.path).is_file());
+        let saved_snapshot = record
+            .saved_snapshot
+            .as_ref()
+            .filter(|snapshot| Path::new(&snapshot.path).is_file());
+        let saved_snapshot_available = saved_snapshot.is_some();
+        let saved_snapshot_version = saved_snapshot.and_then(|snapshot| snapshot.version.clone());
         let source = read_update_source(&canonical).ok().flatten();
         apps.push(AppImage {
             name,
@@ -262,6 +277,8 @@ pub fn read_appimages() -> Result<Vec<AppImage>, String> {
             running: is_appimage_running(&canonical),
             paused: record.paused,
             rollback_available,
+            saved_snapshot_available,
+            saved_snapshot_version,
         });
     }
 
@@ -686,9 +703,12 @@ fn update_desktop_version(path: &Path, version: Option<&str>) -> Result<(), Stri
         .map_err(|error| format!("could not replace desktop entry: {error}"))
 }
 
-fn snapshot_path(path: &Path) -> Result<PathBuf, String> {
+fn snapshot_path(path: &Path, saved: bool) -> Result<PathBuf, String> {
     let hash = format!("{:x}", Sha1::digest(path_key(path).as_bytes()));
-    let directory = snapshots_dir().join(hash);
+    let mut directory = snapshots_dir().join(hash);
+    if saved {
+        directory.push("saved");
+    }
     fs::create_dir_all(&directory)
         .map_err(|error| format!("could not create snapshot directory: {error}"))?;
     let filename = path
@@ -697,8 +717,12 @@ fn snapshot_path(path: &Path) -> Result<PathBuf, String> {
     Ok(directory.join(filename))
 }
 
-fn take_snapshot(path: &Path, version: Option<&str>) -> Result<SnapshotRecord, String> {
-    let snapshot = snapshot_path(path)?;
+fn take_snapshot(
+    path: &Path,
+    version: Option<&str>,
+    saved: bool,
+) -> Result<SnapshotRecord, String> {
+    let snapshot = snapshot_path(path, saved)?;
     fs::copy(path, &snapshot)
         .map_err(|error| format!("could not snapshot {}: {error}", path.display()))?;
     let mut permissions = fs::metadata(&snapshot)
@@ -781,7 +805,7 @@ fn download_and_replace(
 
     let mut state = read_state()?;
     let version = update_desktop_current_version(path);
-    let snapshot = take_snapshot(path, version.as_deref())?;
+    let snapshot = take_snapshot(path, version.as_deref(), false)?;
     let record = state.apps.entry(path_key(path)).or_default();
     record.snapshot = Some(snapshot);
     replace_file(&temporary, path)?;
@@ -857,6 +881,60 @@ pub fn rollback_appimages(paths: &[String], pause: bool) -> Result<Vec<String>, 
     }
     save_state(&state)?;
     Ok(rolled_back)
+}
+
+pub fn save_snapshots(paths: &[String]) -> Result<Vec<AppImageSnapshot>, String> {
+    let mut state = read_state()?;
+    let mut saved = Vec::with_capacity(paths.len());
+    for path in paths {
+        let path = Path::new(path);
+        if !path.is_file() {
+            return Err(format!("{} is not a file", path.display()));
+        }
+        let version = update_desktop_current_version(path).or_else(|| read_appimage_version(path));
+        let snapshot = take_snapshot(path, version.as_deref(), true)?;
+        state.apps.entry(path_key(path)).or_default().saved_snapshot = Some(snapshot.clone());
+        saved.push(AppImageSnapshot {
+            app_path: path_key(path),
+            snapshot_path: snapshot.path,
+            version: snapshot.version,
+        });
+    }
+    save_state(&state)?;
+    Ok(saved)
+}
+
+pub fn restore_saved_snapshots(paths: &[String], pause: bool) -> Result<Vec<String>, String> {
+    let mut state = read_state()?;
+    let mut restored = Vec::new();
+    for path in paths {
+        let path = Path::new(path);
+        if is_appimage_running(path) {
+            return Err(format!("Close {} before restoring it", path.display()));
+        }
+        let record = state
+            .apps
+            .get(&path_key(path))
+            .ok_or_else(|| format!("No saved snapshot for {}", path.display()))?;
+        let snapshot = record
+            .saved_snapshot
+            .as_ref()
+            .ok_or_else(|| format!("No saved snapshot for {}", path.display()))?;
+        let snapshot_path = Path::new(&snapshot.path);
+        if !snapshot_path.is_file() {
+            return Err(format!("Saved snapshot is missing for {}", path.display()));
+        }
+        replace_file(snapshot_path, path)?;
+        update_desktop_version(path, snapshot.version.as_deref())?;
+        let record = state.apps.entry(path_key(path)).or_default();
+        record.available_version = None;
+        if pause {
+            record.paused = true;
+        }
+        restored.push(path.display().to_string());
+    }
+    save_state(&state)?;
+    Ok(restored)
 }
 
 pub fn set_paused(paths: &[String], paused: bool) -> Result<(), String> {
@@ -1217,6 +1295,8 @@ pub fn install_appimage(source: &Path) -> Result<AppImage, String> {
         running: false,
         paused: false,
         rollback_available: false,
+        saved_snapshot_available: false,
+        saved_snapshot_version: None,
     })
 }
 
@@ -1347,5 +1427,15 @@ mod tests {
     fn safe_stem_sanitizes_names() {
         assert_eq!(safe_stem("My App!"), "my_app");
         assert_eq!(safe_stem("  "), "appimage");
+    }
+
+    #[test]
+    fn old_state_without_saved_snapshot_still_loads() {
+        let state: StateFile = serde_json::from_str(
+            r#"{"apps":{"/tmp/demo.appimage":{"paused":false,"available_version":null,"snapshot":null}}}"#,
+        )
+        .unwrap();
+        let record = state.apps.get("/tmp/demo.appimage").unwrap();
+        assert!(record.saved_snapshot.is_none());
     }
 }

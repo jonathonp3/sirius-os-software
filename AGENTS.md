@@ -24,7 +24,9 @@ the headless `castor` CLI with JSON output.
    SquashFS metadata and `readelf` for `.upd_info`. Don't run an untrusted
    AppImage with `--appimage-extract` on the host.
 3. **Always snapshot before replacing an AppImage.** Keep the previous file so
-   rollback can restore it. Roll back only when the AppImage is not running.
+   rollback can restore it. Keep pinned saved snapshots in their separate
+   `saved` directory so automatic snapshots cannot overwrite them. Restore only
+   when the AppImage is not running.
 4. **Preserve the pause policy.** `castor appimage update --all` and the
    automatic timer skip paused and running apps. A successful manual update
    clears that app's pause. Rollback defaults to pausing.
@@ -94,6 +96,8 @@ castor [--json] appimage check
 castor [--json] appimage install PATH...
 castor [--json] appimage update --all
 castor [--json] appimage update PATH...
+castor [--json] appimage snapshot PATH...
+castor [--json] appimage restore [--no-pause] PATH...
 castor [--json] appimage rollback [--no-pause] PATH...
 castor [--json] appimage pause PATH...
 castor [--json] appimage resume PATH...
@@ -132,6 +136,10 @@ agent unless authorization is arranged.
 - One previous snapshot is kept per app in a directory keyed by the app path.
   Rollback restores that snapshot, updates the desktop version, and optionally
   pauses.
+- A second, pinned saved snapshot is kept per app under the same directory's
+  `saved/` subdirectory. `save_snapshots` replaces an existing saved snapshot;
+  `restore_saved_snapshots` restores it without touching the automatic
+  previous-version snapshot.
 - The automatic timer runs `/usr/libexec/castor-appimage-update`, which calls
   `castor appimage update --all`.
 
@@ -142,7 +150,9 @@ agent unless authorization is arranged.
    `flatpak check`.
 3. Make the smallest change with an explicit command. For AppImages prefer
    manual `appimage update PATH...`; it clears a pause and snapshots the old
-   version.
+   version. If the app updates outside Castor (for example CurseForge’s own
+   updater), take `appimage snapshot PATH...` first and restore it later with
+   `appimage restore PATH...`.
 4. Verify with the same list/status command and report the concrete result.
 5. For release changes, update tests and docs before tagging.
 
@@ -166,5 +176,8 @@ agent unless authorization is arranged.
   be update-checked automatically.
 - Flatpak installation/removal and RPM package layering are not implemented.
 - The new `UpdateFlatpaks` helper operation still needs a Polkit VM test.
+- Manual snapshots do not disable an app’s own in-app updater. For
+  self-updating apps, keep the app’s updater set to user-triggered installs and
+  snapshot before clicking its Update action.
 - The native AppImage manager has unit and isolated-directory verification but
   no automated VM/RPM test in CI.

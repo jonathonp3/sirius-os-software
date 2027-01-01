@@ -122,20 +122,30 @@ operation runs instead of reporting a spurious failure.
 - Safe metadata extraction with `7z` for the embedded desktop entry and icon;
   AppImages are never executed to read their metadata
 - Current version, embedded update-source type, available update, running
-  state, pause state, and rollback availability
+  state, pause state, rollback availability, and saved-snapshot state
 - Update checks for embedded `.upd_info` sources:
   - `gh-releases-zsync|owner|repo|release|pattern` through the GitHub API,
     with zsync SHA-1 comparison and asset-size/digest fallback
   - `zsync|https://…` static zsync update information
 - Manual updates for selected AppImages, with progress and error feedback
-- A snapshot of the previous AppImage is saved before every update; **Roll back
-  selected…** restores the most recent snapshot and can pause automatic updates
-  for the rolled-back apps
+- A previous-version snapshot is saved automatically before every Castor
+  update. **Roll back previous version…** restores it and can pause automatic
+  updates for the rolled-back apps.
+- **Save snapshot of selected** keeps a separate pinned snapshot of the current
+  AppImage; **Restore saved snapshot…** restores that pinned copy. Saved
+  snapshots are stored per app and are not overwritten by Castor’s automatic
+  rollback snapshots. One saved snapshot is kept per app; saving again replaces
+  it.
 - Per-app pause state. The automatic updater skips paused and currently running
   AppImages; a successful manual update clears the pause
 - Automatic daily updates delivered by a user systemd timer started at login
 - No AppImage removal action yet; Apps without embedded update information
   remain listed with **No update source**
+
+Pinned snapshots do not disable an app’s own updater. For self-updating apps,
+take the snapshot before triggering the app’s in-app update, and keep that
+updater set to user-triggered installs. CurseForge, for example, does not
+install automatically on quit.
 
 Castor’s desktop entry registers it for `application/vnd.appimage` and
 `application/x-appimage`. If Gear Lever is still installed and remains the
@@ -169,6 +179,8 @@ castor --json appimage check
 castor --json appimage install ~/Downloads/Example.AppImage
 castor --json appimage update --all
 castor --json appimage update /path/to/Example.AppImage
+castor --json appimage snapshot /path/to/Example.AppImage
+castor --json appimage restore --no-pause /path/to/Example.AppImage
 castor --json appimage rollback --no-pause /path/to/Example.AppImage
 castor --json appimage pause /path/to/Example.AppImage
 castor --json appimage resume /path/to/Example.AppImage
@@ -188,6 +200,10 @@ and `flatpak update --system`) use the same helper and Polkit action as the
 GUI. `system reboot` uses the active session’s logind path.
 Manual AppImage updates clear the selected app’s pause state; `--all` and the
 automatic timer skip paused and running apps.
+`appimage snapshot` replaces the app’s pinned saved snapshot;
+`appimage restore` restores it, while `appimage rollback` restores the
+automatic previous-version snapshot. Both snapshot and restore accept any local
+AppImage path, including files not yet integrated into Castor.
 
 Legacy automation flags (`--list-appimages`, `--check-appimage-updates`,
 `--update-appimages`, and `--install-appimage`) remain supported. See
@@ -275,7 +291,7 @@ Automatic Flatpak and AppImage updates are enabled by the RPM installation.
 - Native `AdwHeaderBar`, menu, About window, `AdwPreferencesPage` groups,
   `AdwActionRow` rows, search entry, and list states
 - Flatpak and AppImage action menus, selectable AppImage rows, and live
-  update/rollback/pause status rows
+  update/snapshot/restore/rollback/pause status rows
 - Refresh all data with the header action, main menu, or F5 / Ctrl+R
 - Quit with Ctrl+Q
 - About window from the main menu
@@ -495,13 +511,15 @@ capture time the shell displayed:
 - 9 AppImages discovered from existing desktop integrations without Gear Lever
 - 1 available image update, 4 AppImage updates, and 3 Flatpak updates
 
-The native AppImage install, update, rollback, and pause paths were exercised
-in an isolated home directory using real AppImage copies:
+The native AppImage install, snapshot, update, restore, rollback, and pause
+paths were exercised in an isolated home directory using real AppImage copies:
 
 - ArtCraft installed with a generated launcher and icon; the native scanner
   found it with its desktop version and GitHub update source.
 - Deneb checked, updated from 0.3.120 to 0.3.121, and retained the previous
   file as a snapshot.
+- A pinned snapshot survived that update in its separate `saved` directory and
+  restored the original SHA-1 after update.
 - Rollback restored the exact original SHA-1 and set the per-app pause flag.
 - A scheduled update skipped the paused app; a manual update resumed it and
   cleared the pause.
@@ -521,7 +539,8 @@ The test suite covers rpm-ostree deployment JSON, layered package
 classification, Flatpak columns, update-check output, automatic-update policy
 parsing, helper policy editing, staged-deployment detection, AppImage
 update-info and zsync parsing, desktop `Exec` rewriting, AppImage state,
-wildcard matching, and safe naming: 19 tests total.
+wildcard matching, safe naming, and backward-compatible AppImage state loading:
+20 tests total.
 
 ## Next steps
 
@@ -537,5 +556,5 @@ wildcard matching, and safe naming: 19 tests total.
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
 - COPR package: `sirius-os-software`
-- Version: `0.6.0`
+- Version: `0.6.1`
 - License: MIT

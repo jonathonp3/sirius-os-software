@@ -80,6 +80,8 @@ pub struct AppImage {
     pub running: bool,
     pub paused: bool,
     pub rollback_available: bool,
+    pub saved_snapshot_available: bool,
+    pub saved_snapshot_version: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

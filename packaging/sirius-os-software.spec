@@ -147,6 +147,12 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %doc README.md AGENTS.md
 
 %changelog
+* Thu Jan 01 2027 Jonathon P <jonathon@sirius-os> - 0.6.1-1
+- Add pinned saved AppImage snapshots, separate from automatic previous-version
+  rollback snapshots.
+- Add AppImage menu actions and agent CLI commands to save and restore pinned
+  snapshots.
+
 * Thu Jan 01 2027 Jonathon P <jonathon@sirius-os> - 0.6.0-1
 - Replace Gear Lever with a native AppImage manager, including install,
   desktop integration, update checks, manual and scheduled updates,

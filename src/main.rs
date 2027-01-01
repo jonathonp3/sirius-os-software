@@ -229,6 +229,8 @@ enum AppImageOperation {
     Install,
     Update,
     Rollback,
+    Snapshot,
+    RestoreSaved,
     Pause,
     Resume,
 }
@@ -373,14 +375,16 @@ fn cli_appimage(arguments: &[String], json: bool) -> glib::ExitCode {
     match command {
         "help" | "--help" | "-h" => {
             println!(
-                "Usage: castor [--json] appimage <list|check|install|update|rollback|pause|resume> [options] [paths]\n\n\
+                "Usage: castor [--json] appimage <list|check|install|update|snapshot|restore|rollback|pause|resume> [options] [paths]\n\n\
                  Commands:\n  \
                  list                         List installed AppImages\n  \
                  check                        Check all AppImages for updates\n  \
                  install <path>...            Install and integrate AppImages\n  \
                  update --all                 Update all unpaused AppImages\n  \
                  update <path>...             Manually update selected AppImages\n  \
-                 rollback [--no-pause] <path>...\n                               Restore snapshots (pause by default)\n  \
+                 snapshot <path>...           Save pinned snapshots (replaces existing)\n  \
+                 restore [--no-pause] <path>...\n                               Restore pinned snapshots (pause by default)\n  \
+                 rollback [--no-pause] <path>...\n                               Restore previous-version snapshots\n  \
                  pause <path>...              Pause automatic updates\n  \
                  resume <path>...             Resume automatic updates"
             );
@@ -399,6 +403,52 @@ fn cli_appimage(arguments: &[String], json: bool) -> glib::ExitCode {
                 return cli_error(json, "appimage update requires --all or one or more paths");
             }
             cli_appimage_update(&paths, all, json)
+        }
+        "snapshot" => {
+            let paths = cli_path_arguments(&arguments[1..]);
+            if paths.is_empty() {
+                return cli_error(json, "appimage snapshot requires at least one path");
+            }
+            match appimages::save_snapshots(&paths) {
+                Ok(saved) => {
+                    if json {
+                        cli_json(serde_json::json!({"snapshots": saved}))
+                    } else {
+                        for snapshot in saved {
+                            println!(
+                                "{}\t{}",
+                                snapshot.app_path,
+                                snapshot.version.unwrap_or_default()
+                            );
+                        }
+                        glib::ExitCode::SUCCESS
+                    }
+                }
+                Err(error) => cli_error(json, &error),
+            }
+        }
+        "restore" => {
+            let no_pause = arguments.iter().any(|argument| argument == "--no-pause");
+            let paths = cli_path_arguments(&arguments[1..]);
+            if paths.is_empty() {
+                return cli_error(json, "appimage restore requires at least one path");
+            }
+            match appimages::restore_saved_snapshots(&paths, !no_pause) {
+                Ok(restored) => {
+                    if json {
+                        cli_json(serde_json::json!({
+                            "restored": restored,
+                            "paused": !no_pause,
+                        }))
+                    } else {
+                        for path in restored {
+                            println!("{path}");
+                        }
+                        glib::ExitCode::SUCCESS
+                    }
+                }
+                Err(error) => cli_error(json, &error),
+            }
         }
         "rollback" => {
             let no_pause = arguments.iter().any(|argument| argument == "--no-pause");
@@ -796,7 +846,7 @@ fn print_cli_help() {
     println!(
         "Castor {}\n\n\
          Usage:\n  \
-         castor [--json] appimage <list|check|install|update|rollback|pause|resume> ...\n  \
+         castor [--json] appimage <list|check|install|update|snapshot|restore|rollback|pause|resume> ...\n  \
          castor [--json] flatpak <list|check|update> ...\n  \
          castor [--json] status\n  \
          castor [--json] system <check|stage|reboot|policy> ...\n  \
@@ -1050,7 +1100,18 @@ impl Ui {
         appimage_actions_menu.append(Some("Install AppImage…"), Some("win.appimage-install"));
         appimage_actions_menu.append(Some("Check for updates"), Some("win.appimage-check"));
         appimage_actions_menu.append(Some("Update selected"), Some("win.appimage-update"));
-        appimage_actions_menu.append(Some("Roll back selected…"), Some("win.appimage-rollback"));
+        appimage_actions_menu.append(
+            Some("Save snapshot of selected"),
+            Some("win.appimage-snapshot"),
+        );
+        appimage_actions_menu.append(
+            Some("Restore saved snapshot…"),
+            Some("win.appimage-restore-saved"),
+        );
+        appimage_actions_menu.append(
+            Some("Roll back previous version…"),
+            Some("win.appimage-rollback"),
+        );
         appimage_actions_menu.append(Some("Pause selected updates"), Some("win.appimage-pause"));
         appimage_actions_menu.append(Some("Resume selected updates"), Some("win.appimage-resume"));
         let appimage_menu_button = gtk::MenuButton::new();
@@ -1340,9 +1401,21 @@ impl Ui {
             }
         });
         let weak = Rc::downgrade(self);
+        add_window_action(&self.window, "appimage-snapshot", move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.prompt_appimage_snapshot();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        add_window_action(&self.window, "appimage-restore-saved", move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.prompt_appimage_restore(true);
+            }
+        });
+        let weak = Rc::downgrade(self);
         add_window_action(&self.window, "appimage-rollback", move || {
             if let Some(ui) = weak.upgrade() {
-                ui.prompt_appimage_rollback();
+                ui.prompt_appimage_restore(false);
             }
         });
         let weak = Rc::downgrade(self);
@@ -1487,6 +1560,48 @@ impl Ui {
         });
     }
 
+    fn prompt_appimage_snapshot(self: &Rc<Self>) {
+        let paths = self.selected_appimage_paths();
+        if paths.is_empty() {
+            self.appimage_status_row
+                .set_subtitle("Select one or more AppImages first");
+            return;
+        }
+        if self.appimage_busy.get() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        confirm_action(
+            &self.window,
+            "Save AppImage snapshot?",
+            "Castor will save the current AppImage files as pinned snapshots. Any existing saved snapshots for the selected apps will be replaced.",
+            "Save Snapshot",
+            "save-snapshot",
+            adw::ResponseAppearance::Suggested,
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.start_appimage_snapshot(paths.clone());
+                }
+            },
+            || {},
+        );
+    }
+
+    fn start_appimage_snapshot(self: &Rc<Self>, paths: Vec<String>) {
+        if paths.is_empty() || !self.begin_appimage_busy("Saving AppImage snapshots…") {
+            return;
+        }
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = appimages::save_snapshots(&paths)
+                .map(|saved| format!("Saved {} AppImage snapshot(s)", saved.len()));
+            let _ = sender.send(Event::AppImageOperation {
+                operation: AppImageOperation::Snapshot,
+                result,
+            });
+        });
+    }
+
     fn set_selected_appimages_paused(self: &Rc<Self>, paused: bool) {
         let paths = self.selected_appimage_paths();
         if paths.is_empty() {
@@ -1522,7 +1637,7 @@ impl Ui {
         });
     }
 
-    fn prompt_appimage_rollback(self: &Rc<Self>) {
+    fn prompt_appimage_restore(self: &Rc<Self>, saved: bool) {
         let paths = self.selected_appimage_paths();
         if paths.is_empty() {
             self.appimage_status_row
@@ -1532,13 +1647,26 @@ impl Ui {
         if self.appimage_busy.get() {
             return;
         }
-        let dialog = adw::MessageDialog::new(
-            Some(&self.window),
-            Some("Roll back selected AppImages?"),
-            Some(
-                "Castor will replace each selected AppImage with its most recent snapshot. Close running AppImages before continuing.",
-            ),
-        );
+        let (heading, body, action_id, action_label, busy_message, operation) = if saved {
+            (
+                "Restore saved AppImage snapshots?",
+                "Castor will replace each selected AppImage with its saved snapshot. Close running AppImages before continuing.",
+                "restore",
+                "Restore",
+                "Restoring saved AppImage snapshots…",
+                AppImageOperation::RestoreSaved,
+            )
+        } else {
+            (
+                "Roll back selected AppImages?",
+                "Castor will replace each selected AppImage with its previous-version snapshot. Close running AppImages before continuing.",
+                "rollback",
+                "Roll Back",
+                "Rolling back selected AppImages…",
+                AppImageOperation::Rollback,
+            )
+        };
+        let dialog = adw::MessageDialog::new(Some(&self.window), Some(heading), Some(body));
         dialog.set_modal(true);
         let pause =
             gtk::CheckButton::with_label("Pause automatic updates until I manually update them");
@@ -1546,34 +1674,37 @@ impl Ui {
         pause.set_margin_top(12);
         dialog.set_extra_child(Some(&pause));
         dialog.add_response("cancel", "Cancel");
-        dialog.add_response("rollback", "Roll Back");
-        dialog.set_response_appearance("rollback", adw::ResponseAppearance::Destructive);
+        dialog.add_response(action_id, action_label);
+        dialog.set_response_appearance(action_id, adw::ResponseAppearance::Destructive);
         dialog.set_close_response("cancel");
         dialog.set_default_response(Some("cancel"));
 
         let weak = Rc::downgrade(self);
         let pause_for_response = pause.clone();
+        let response_id = action_id.to_string();
         dialog.connect_response(None, move |dialog, response| {
             let pause_updates = pause_for_response.is_active();
             dialog.close();
-            if response != "rollback" {
+            if response != response_id {
                 return;
             }
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            if !ui.begin_appimage_busy("Rolling back selected AppImages…") {
+            if !ui.begin_appimage_busy(busy_message) {
                 return;
             }
             let paths = paths.clone();
             let sender = ui.sender.clone();
             thread::spawn(move || {
-                let result = appimages::rollback_appimages(&paths, pause_updates)
-                    .map(|rolled_back| format!("Rolled back {} AppImage(s)", rolled_back.len()));
-                let _ = sender.send(Event::AppImageOperation {
-                    operation: AppImageOperation::Rollback,
-                    result,
-                });
+                let result = if saved {
+                    appimages::restore_saved_snapshots(&paths, pause_updates)
+                        .map(|restored| format!("Restored {} AppImage(s)", restored.len()))
+                } else {
+                    appimages::rollback_appimages(&paths, pause_updates)
+                        .map(|rolled_back| format!("Rolled back {} AppImage(s)", rolled_back.len()))
+                };
+                let _ = sender.send(Event::AppImageOperation { operation, result });
             });
         });
         dialog.present();
@@ -1675,6 +1806,10 @@ impl Ui {
         self.end_appimage_busy();
         match result {
             Ok(message) => {
+                if operation == AppImageOperation::Snapshot {
+                    let selected = self.selected_appimage_paths();
+                    self.appimage_pending_selection.replace(selected);
+                }
                 self.appimage_status_row.set_subtitle(&message);
                 self.refresh();
             }
@@ -1683,6 +1818,8 @@ impl Ui {
                     AppImageOperation::Install => "AppImage installation failed",
                     AppImageOperation::Update => "AppImage update failed",
                     AppImageOperation::Rollback => "AppImage rollback failed",
+                    AppImageOperation::Snapshot => "AppImage snapshot failed",
+                    AppImageOperation::RestoreSaved => "AppImage restore failed",
                     AppImageOperation::Pause | AppImageOperation::Resume => {
                         "AppImage update policy failed"
                     }
@@ -2489,7 +2626,14 @@ fn appimage_row(app: &AppImage) -> AppImageRow {
         parts.push("Updates paused".to_string());
     }
     if app.rollback_available {
-        parts.push("Rollback available".to_string());
+        parts.push("Previous version available".to_string());
+    }
+    if app.saved_snapshot_available {
+        if let Some(version) = &app.saved_snapshot_version {
+            parts.push(format!("Saved snapshot {version}"));
+        } else {
+            parts.push("Saved snapshot available".to_string());
+        }
     }
 
     let row = action_row(&app.name, &parts.join(" · "));
