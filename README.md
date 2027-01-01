@@ -131,6 +131,9 @@ operation runs instead of reporting a spurious failure.
   startup repairs older AppImage launchers whose field codes were quoted
 - Current version, embedded update-source type, available update, running
   state, pause state, rollback availability, and saved-snapshot state
+- AppImage update sources are checked automatically at startup and whenever
+  **Refresh**/F5 is used; **Check for updates** in the AppImage menu remains
+  available for an explicit check
 - Update checks for embedded `.upd_info` sources:
   - `gh-releases-zsync|owner|repo|release|pattern` through the GitHub API,
     with zsync SHA-1 comparison and asset-size/digest fallback
@@ -577,5 +580,5 @@ drop-path parsing: 25 tests total.
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
 - COPR package: `sirius-os-software`
-- Version: `0.6.4`
+- Version: `0.6.5`
 - License: MIT

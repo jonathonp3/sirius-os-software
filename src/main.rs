@@ -302,6 +302,7 @@ struct Ui {
     appimage_menu_button: gtk::MenuButton,
     appimage_rows: RefCell<Vec<AppImageRow>>,
     appimage_busy: Cell<bool>,
+    appimage_check_interactive: Cell<bool>,
     appimage_pending_selection: RefCell<Vec<String>>,
 }
 
@@ -1385,12 +1386,14 @@ impl Ui {
             appimage_menu_button,
             appimage_rows,
             appimage_busy: Cell::new(false),
+            appimage_check_interactive: Cell::new(false),
             appimage_pending_selection: RefCell::new(Vec::new()),
         });
 
         ui.wire(application);
         ui.start_event_loop(receiver);
         ui.refresh();
+        ui.start_appimage_update_check(false);
         ui
     }
 
@@ -1444,6 +1447,7 @@ impl Ui {
         add_window_action(&self.window, "refresh", move || {
             if let Some(ui) = weak.upgrade() {
                 ui.refresh();
+                ui.start_appimage_update_check(false);
             }
         });
 
@@ -1466,7 +1470,7 @@ impl Ui {
         let weak = Rc::downgrade(self);
         add_window_action(&self.window, "appimage-check", move || {
             if let Some(ui) = weak.upgrade() {
-                ui.start_appimage_update_check();
+                ui.start_appimage_update_check(true);
             }
         });
         let weak = Rc::downgrade(self);
@@ -1653,10 +1657,11 @@ impl Ui {
         self.appimage_status_spinner.set_visible(false);
     }
 
-    fn start_appimage_update_check(self: &Rc<Self>) {
+    fn start_appimage_update_check(self: &Rc<Self>, interactive: bool) {
         if !self.begin_appimage_busy("Checking AppImage update sources…") {
             return;
         }
+        self.appimage_check_interactive.set(interactive);
         let sender = self.sender.clone();
         thread::spawn(move || {
             let result = appimages::check_updates();
@@ -1990,7 +1995,9 @@ impl Ui {
             Err(error) => {
                 self.appimage_status_row
                     .set_subtitle(&format!("Update check failed: {error}"));
-                show_error(&self.window, "AppImage update check failed", &error);
+                if self.appimage_check_interactive.get() {
+                    show_error(&self.window, "AppImage update check failed", &error);
+                }
             }
         }
         self.install_pending_appimage_files();

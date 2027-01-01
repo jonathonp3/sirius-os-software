@@ -147,6 +147,10 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %doc README.md AGENTS.md
 
 %changelog
+* Thu Jan 01 2027 Jonathon P <jonathon@sirius-os> - 0.6.5-1
+- Check AppImage update sources automatically at startup and on Refresh/F5.
+- Keep manual AppImage checks interactive for error reporting.
+
 * Thu Jan 01 2027 Jonathon P <jonathon@sirius-os> - 0.6.4-1
 - Keep AppImage desktop field codes unquoted so GNOME launches with no files
   do not pass an empty argument; repair existing launchers at startup.
