@@ -132,7 +132,8 @@ agent unless authorization is arranged.
   integrations, so no migration step is needed.
 - `install_appimage` copies the file into `~/.local/appimages`, extracts only the
   root desktop entry and icon via `7z`, and writes a desktop file with
-  `DESKTOPINTEGRATION=1`.
+  `DESKTOPINTEGRATION=1`. Icon names keep non-image dotted suffixes, `.DirIcon`
+  pointer files are resolved, and extracted bytes must look like an image.
 - Update sources come from `.upd_info`: `gh-releases-zsync` via the GitHub API
   (with zsync SHA-1 and size/digest checks) and `zsync|https://…` static files.
   Apps without embedded update information show `No update source`.

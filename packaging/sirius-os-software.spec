@@ -147,6 +147,10 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %doc README.md AGENTS.md
 
 %changelog
+* Thu Jan 01 2027 Jonathon P <jonathon@sirius-os> - 0.6.3-1
+- Fix AppImage icon extraction for dotted icon names and symlinked .DirIcon
+  entries; validate image bytes before installing a launcher icon.
+
 * Thu Jan 01 2027 Jonathon P <jonathon@sirius-os> - 0.6.2-1
 - Add Remove Selected AppImages, moving files to Trash and cleaning desktop
   entries, icons, state, and optional snapshots.

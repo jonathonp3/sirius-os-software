@@ -124,6 +124,9 @@ operation runs instead of reporting a spurious failure.
   them through the same AppImage library and integration flow
 - Safe metadata extraction with `7z` for the embedded desktop entry and icon;
   AppImages are never executed to read their metadata
+- Launcher icon extraction keeps dotted icon names such as
+  `ai.storyteller.artcraft-launcher`, resolves `.DirIcon` pointer files, and
+  validates image bytes before writing the icon
 - Current version, embedded update-source type, available update, running
   state, pause state, rollback availability, and saved-snapshot state
 - Update checks for embedded `.upd_info` sources:
@@ -536,6 +539,9 @@ copies:
 - Removal refused a running copy, moved the AppImage to Trash, removed its
   desktop entry and icon, and deleted snapshots/state; `--keep-snapshots` left
   the snapshot and state in place.
+- Clean-home installs of ArtCraft, Deneb, Lyra, and Vega produced valid PNG
+  launcher icons; ArtCraft’s `.DirIcon` pointer and dotted icon name are covered
+  by regression tests.
 - Flatpak update checks returned the host's three system updates; the
   user-scope update path ran as a verified no-op. The system Flatpak update
   path goes through the authenticated helper and was not triggered on this
@@ -552,8 +558,9 @@ The test suite covers rpm-ostree deployment JSON, layered package
 classification, Flatpak columns, update-check output, automatic-update policy
 parsing, helper policy editing, staged-deployment detection, AppImage
 update-info and zsync parsing, desktop `Exec` rewriting, AppImage state,
-wildcard matching, safe naming, backward-compatible AppImage state loading, and
-AppImage drop-path parsing: 21 tests total.
+wildcard matching, safe naming, backward-compatible AppImage state loading,
+icon-name and image-format handling, and AppImage drop-path parsing: 23 tests
+total.
 
 ## Next steps
 
@@ -568,5 +575,5 @@ AppImage drop-path parsing: 21 tests total.
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
 - COPR package: `sirius-os-software`
-- Version: `0.6.2`
+- Version: `0.6.3`
 - License: MIT

@@ -22,6 +22,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-software</url>
   <releases>
+    <release version="0.6.3" date="2027-01-01">
+      <description><p>Fix AppImage icon extraction for icon names containing dots and symlinked .DirIcon entries. Validate extracted image bytes so launcher icons are real PNG/SVG files instead of pointer text.</p></description>
+    </release>
     <release version="0.6.2" date="2027-01-01">
       <description>
         <p>Add Remove Selected AppImages: move managed AppImages to Trash, remove their Castor desktop entries and icons, and delete saved and rollback snapshots with an option to keep them.</p>

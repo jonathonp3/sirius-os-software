@@ -1155,37 +1155,111 @@ fn extract_icon(
     icon_name: Option<&str>,
 ) -> Option<(String, Vec<u8>)> {
     let icon_name = icon_name?.trim();
-    let icon_stem = Path::new(icon_name)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or(icon_name);
-    let candidates = [
+    let icon_stem = icon_name_stem(icon_name);
+    let icon_member = icon_name.trim_start_matches('/');
+    let mut candidates = vec![
         format!("{icon_stem}.png"),
         format!("{icon_stem}.svg"),
+        format!("{icon_stem}.xpm"),
+        format!("{icon_stem}.ico"),
         format!("usr/share/icons/hicolor/scalable/apps/{icon_stem}.svg"),
         format!("usr/share/icons/hicolor/512x512/apps/{icon_stem}.png"),
         format!("usr/share/icons/hicolor/256x256/apps/{icon_stem}.png"),
         format!("usr/share/icons/hicolor/128x128/apps/{icon_stem}.png"),
         format!("usr/share/icons/hicolor/96x96/apps/{icon_stem}.png"),
-        icon_name.to_string(),
-        ".DirIcon".to_string(),
     ];
+    if !icon_member.is_empty() {
+        candidates.push(icon_member.to_string());
+    }
     for candidate in candidates {
         if !members.iter().any(|member| member == &candidate) {
             continue;
         }
         if let Ok(bytes) = extract_member_bytes(path, &candidate) {
-            if !bytes.is_empty() {
-                let extension = Path::new(&candidate)
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .map(|extension| extension.to_ascii_lowercase())
-                    .unwrap_or_else(|| "png".to_string());
-                return Some((extension, bytes));
+            if let Some(extension) = icon_extension(&bytes) {
+                return Some((extension.to_string(), bytes));
+            }
+        }
+    }
+    if members.iter().any(|member| member == ".DirIcon") {
+        if let Ok(bytes) = extract_member_bytes(path, ".DirIcon") {
+            if let Some(extension) = icon_extension(&bytes) {
+                return Some((extension.to_string(), bytes));
+            }
+            if let Ok(target) = String::from_utf8(bytes) {
+                let target = target
+                    .trim()
+                    .trim_start_matches("./")
+                    .trim_start_matches('/');
+                if !target.is_empty()
+                    && target != ".DirIcon"
+                    && members.iter().any(|member| member == target)
+                {
+                    if let Ok(bytes) = extract_member_bytes(path, target) {
+                        if let Some(extension) = icon_extension(&bytes) {
+                            return Some((extension.to_string(), bytes));
+                        }
+                    }
+                }
             }
         }
     }
     None
+}
+
+fn icon_name_stem(icon_name: &str) -> &str {
+    let name = icon_name.trim();
+    let basename = Path::new(name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(name);
+    let extension = Path::new(basename)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    if matches!(
+        extension.as_deref(),
+        Some("png" | "svg" | "jpg" | "jpeg" | "webp" | "xpm" | "ico")
+    ) {
+        Path::new(basename)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(basename)
+    } else {
+        basename
+    }
+}
+
+fn icon_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("jpg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("bmp")
+    } else if bytes.starts_with(b"\x00\x00\x01\x00") {
+        Some("ico")
+    } else if bytes.starts_with(b"/* XPM */") {
+        Some("xpm")
+    } else if let Ok(text) = std::str::from_utf8(bytes) {
+        let head: String = text
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .chars()
+            .take(4096)
+            .collect();
+        if head.to_ascii_lowercase().contains("<svg") {
+            Some("svg")
+        } else {
+            None
+        }
+    } else {
+        None
+    }
 }
 
 fn archive_paths(path: &Path) -> Result<Vec<String>, String> {
@@ -1467,6 +1541,29 @@ fn build_exec(path: &Path, desktop: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_names_keep_dotted_non_image_suffixes() {
+        assert_eq!(
+            icon_name_stem("ai.storyteller.artcraft-launcher"),
+            "ai.storyteller.artcraft-launcher"
+        );
+        assert_eq!(icon_name_stem("demo.png"), "demo");
+        assert_eq!(icon_name_stem("/usr/share/icons/demo.bar.svg"), "demo.bar");
+    }
+
+    #[test]
+    fn icon_extensions_reject_diricon_pointer_text() {
+        assert_eq!(icon_extension(b"\x89PNG\r\n\x1a\nbytes"), Some("png"));
+        assert_eq!(
+            icon_extension(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
+            Some("svg")
+        );
+        assert_eq!(
+            icon_extension(b"ai.storyteller.artcraft-launcher.png"),
+            None
+        );
+    }
 
     #[test]
     fn parses_github_update_info() {
