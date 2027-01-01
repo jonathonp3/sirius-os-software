@@ -147,6 +147,11 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %doc README.md AGENTS.md
 
 %changelog
+* Thu Jan 01 2027 Jonathon P <jonathon@sirius-os> - 0.6.2-1
+- Add Remove Selected AppImages, moving files to Trash and cleaning desktop
+  entries, icons, state, and optional snapshots.
+- Add drag-and-drop AppImage installation on the Castor window.
+
 * Thu Jan 01 2027 Jonathon P <jonathon@sirius-os> - 0.6.1-1
 - Add pinned saved AppImage snapshots, separate from automatic previous-version
   rollback snapshots.

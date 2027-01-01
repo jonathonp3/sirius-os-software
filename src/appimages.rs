@@ -1,5 +1,7 @@
 use crate::backend::AppImage;
 use glib;
+use gtk4::gio;
+use gtk4::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha1::Digest as _;
 use sha1::Sha1;
@@ -176,10 +178,15 @@ fn desktop_values(content: &str) -> HashMap<String, String> {
 }
 
 fn desktop_appimage_path(values: &HashMap<String, String>) -> Option<PathBuf> {
+    let path = desktop_appimage_reference(values)?;
+    path.is_file().then_some(path)
+}
+
+fn desktop_appimage_reference(values: &HashMap<String, String>) -> Option<PathBuf> {
     if let Some(try_exec) = values.get("TryExec") {
         let try_exec = try_exec.trim().trim_matches('"');
         let path = PathBuf::from(try_exec);
-        if is_appimage(&path) && path.is_file() {
+        if is_appimage(&path) {
             return Some(path);
         }
     }
@@ -188,7 +195,7 @@ fn desktop_appimage_path(values: &HashMap<String, String>) -> Option<PathBuf> {
     tokens
         .into_iter()
         .map(PathBuf::from)
-        .find(|path| is_appimage(path) && path.is_file())
+        .find(|path| is_appimage(path))
 }
 
 fn is_appimage(path: &Path) -> bool {
@@ -703,9 +710,13 @@ fn update_desktop_version(path: &Path, version: Option<&str>) -> Result<(), Stri
         .map_err(|error| format!("could not replace desktop entry: {error}"))
 }
 
-fn snapshot_path(path: &Path, saved: bool) -> Result<PathBuf, String> {
+fn snapshot_root(path: &Path) -> PathBuf {
     let hash = format!("{:x}", Sha1::digest(path_key(path).as_bytes()));
-    let mut directory = snapshots_dir().join(hash);
+    snapshots_dir().join(hash)
+}
+
+fn snapshot_path(path: &Path, saved: bool) -> Result<PathBuf, String> {
+    let mut directory = snapshot_root(path);
     if saved {
         directory.push("saved");
     }
@@ -935,6 +946,144 @@ pub fn restore_saved_snapshots(paths: &[String], pause: bool) -> Result<Vec<Stri
     }
     save_state(&state)?;
     Ok(restored)
+}
+
+fn desktop_entries_for_app(path: &Path) -> Result<Vec<(PathBuf, HashMap<String, String>)>, String> {
+    let canonical = canonical_path(path);
+    let mut found = Vec::new();
+    for (desktop_path, content) in installed_desktop_entries()? {
+        let values = desktop_values(&content);
+        if desktop_appimage_reference(&values)
+            .is_some_and(|entry| canonical_path(&entry) == canonical)
+        {
+            found.push((desktop_path, values));
+        }
+    }
+    Ok(found)
+}
+
+fn managed_icon_candidates(
+    path: &Path,
+    desktop_entries: &[(PathBuf, HashMap<String, String>)],
+) -> Vec<PathBuf> {
+    let icons_dir = appimage_dir().join(".icons");
+    let canonical_icons = canonical_path(&icons_dir);
+    let mut candidates = Vec::new();
+    let mut add = |candidate: PathBuf| {
+        if candidate.is_file()
+            && canonical_path(&candidate).starts_with(&canonical_icons)
+            && !candidates.contains(&candidate)
+        {
+            candidates.push(candidate);
+        }
+    };
+    for (_, values) in desktop_entries {
+        let Some(icon) = values.get("Icon").map(|icon| icon.trim()) else {
+            continue;
+        };
+        if icon.is_empty() {
+            continue;
+        }
+        let icon_path = PathBuf::from(icon);
+        if icon_path.is_absolute() {
+            add(icon_path);
+        } else {
+            add(icons_dir.join(icon));
+            for extension in ["png", "svg", "jpg", "jpeg"] {
+                add(icons_dir.join(format!("{icon}.{extension}")));
+            }
+        }
+    }
+    if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+        add(icons_dir.join(stem));
+        for extension in ["png", "svg", "jpg", "jpeg"] {
+            add(icons_dir.join(format!("{stem}.{extension}")));
+        }
+    }
+    candidates
+}
+
+pub fn remove_appimages(paths: &[String], delete_snapshots: bool) -> Result<Vec<String>, String> {
+    let mut unique = Vec::new();
+    let mut seen = HashSet::new();
+    for path in paths {
+        let canonical = canonical_path(Path::new(path));
+        let key = canonical.to_string_lossy().to_string();
+        if seen.insert(key) {
+            unique.push(canonical);
+        }
+    }
+    for path in &unique {
+        if is_appimage_running(path) {
+            return Err(format!("Close {} before removing it", path.display()));
+        }
+    }
+
+    let mut state = read_state()?;
+    let mut removed = Vec::new();
+    for path in &unique {
+        let desktop_entries = desktop_entries_for_app(path)?;
+        let icons = managed_icon_candidates(path, &desktop_entries);
+        let key = path_key(path);
+        let has_state = state.apps.contains_key(&key);
+        if !is_appimage(path) || (desktop_entries.is_empty() && !has_state) {
+            return Err(format!("No managed AppImage found at {}", path.display()));
+        }
+
+        if path.is_file() {
+            gio::File::for_path(path)
+                .trash(None::<&gio::Cancellable>)
+                .map_err(|error| format!("could not move {} to Trash: {error}", path.display()))?;
+        }
+        for (desktop_path, _) in &desktop_entries {
+            match fs::remove_file(desktop_path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!(
+                        "could not remove desktop entry {}: {error}",
+                        desktop_path.display()
+                    ));
+                }
+            }
+        }
+        for icon in &icons {
+            match fs::remove_file(icon) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!(
+                        "could not remove AppImage icon {}: {error}",
+                        icon.display()
+                    ));
+                }
+            }
+        }
+
+        let has_snapshots = state
+            .apps
+            .get(&key)
+            .is_some_and(|record| record.snapshot.is_some() || record.saved_snapshot.is_some());
+        if delete_snapshots || !has_snapshots {
+            let root = snapshot_root(path);
+            if root.exists() {
+                fs::remove_dir_all(&root).map_err(|error| {
+                    format!("could not remove snapshots for {}: {error}", path.display())
+                })?;
+            }
+            state.apps.remove(&key);
+        }
+        removed.push(path.display().to_string());
+    }
+
+    if !removed.is_empty() {
+        let _ = Command::new("update-desktop-database")
+            .arg(applications_dir())
+            .arg("-q")
+            .status();
+    }
+    save_state(&state)?;
+    Ok(removed)
 }
 
 pub fn set_paused(paths: &[String], paused: bool) -> Result<(), String> {

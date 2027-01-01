@@ -17,8 +17,8 @@ the headless `castor` CLI with JSON output.
 ## Hard rules
 
 1. **Do not reintroduce Gear Lever.** Castor owns AppImage installation,
-   desktop integration, update checks, updates, snapshots, rollback, pause
-   policy, and its update timer. Do not shell out to `gearlever` or
+   desktop integration, update checks, updates, snapshots, rollback, removal,
+   pause policy, and its update timer. Do not shell out to `gearlever` or
    `it.mijorus.gearlever`.
 2. **Never execute an AppImage to inspect it.** Use `7z` for the embedded
    SquashFS metadata and `readelf` for `.upd_info`. Don't run an untrusted
@@ -38,6 +38,10 @@ the headless `castor` CLI with JSON output.
 6. **Do not run privileged helper actions on a development host.** `system
    stage`, `system reboot`, `system policy`, and system Flatpak updates alter
    the machine or require Polkit. Use a disposable VM for those tests.
+7. **Removal is for managed AppImages only.** It moves the file to Trash and
+   removes desktop/icon/state integration. Do not remove a running AppImage.
+   Snapshot deletion is the destructive default; use `--keep-snapshots` when a
+   backup should survive.
 7. **Do not run a global formatter over pre-existing code.** Format only the
    code you changed. The repository has existing formatting that a global
    `cargo fmt` would churn.
@@ -101,6 +105,7 @@ castor [--json] appimage restore [--no-pause] PATH...
 castor [--json] appimage rollback [--no-pause] PATH...
 castor [--json] appimage pause PATH...
 castor [--json] appimage resume PATH...
+castor [--json] appimage remove [--keep-snapshots] PATH...
 castor [--json] flatpak list
 castor [--json] flatpak check
 castor [--json] flatpak update [--user] [--system]
@@ -142,6 +147,12 @@ agent unless authorization is arranged.
   previous-version snapshot.
 - The automatic timer runs `/usr/libexec/castor-appimage-update`, which calls
   `castor appimage update --all`.
+- `remove_appimages` moves managed AppImage files to Trash, removes their
+  desktop entries and managed icons, and deletes the app's snapshot directory
+  and state unless snapshots are kept. If snapshots are kept, the state record
+  remains so a re-imported app at the same path can still see them.
+- Dropping AppImage files anywhere on the Castor window goes through the same
+  `install_appimage` path as **Open With Software**.
 
 ## Agent workflow
 
@@ -171,7 +182,6 @@ agent unless authorization is arranged.
 
 ## Current known gaps
 
-- AppImage removal is not implemented.
 - AppImages without embedded `gh-releases-zsync`/static-zsync information cannot
   be update-checked automatically.
 - Flatpak installation/removal and RPM package layering are not implemented.

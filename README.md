@@ -7,7 +7,8 @@ and updates Flatpaks, and natively manages AppImages without Gear Lever.
 
 The current milestone also exposes Castor’s operations through a headless CLI
 with stable JSON output for agents. Installing or removing RPM packages and
-Flatpaks, repository actions, and AppImage removal remain future work.
+Flatpaks and repository actions remain future work; AppImages without embedded
+update metadata still require manual update handling.
 
 ## Screenshots
 
@@ -119,6 +120,8 @@ operation runs instead of reporting a spurious failure.
   picked up without migration
 - **Install AppImage…** file picker and **Open With Software** handling for
   `application/vnd.appimage` and `application/x-appimage`
+- Dropping one or more AppImage files anywhere on the Castor window installs
+  them through the same AppImage library and integration flow
 - Safe metadata extraction with `7z` for the embedded desktop entry and icon;
   AppImages are never executed to read their metadata
 - Current version, embedded update-source type, available update, running
@@ -136,11 +139,14 @@ operation runs instead of reporting a spurious failure.
   snapshots are stored per app and are not overwritten by Castor’s automatic
   rollback snapshots. One saved snapshot is kept per app; saving again replaces
   it.
+- **Remove selected AppImages…** moves the AppImage files to Trash, removes
+  their Castor desktop entries and icons, and deletes saved and rollback
+  snapshots unless that option is unchecked
 - Per-app pause state. The automatic updater skips paused and currently running
   AppImages; a successful manual update clears the pause
 - Automatic daily updates delivered by a user systemd timer started at login
-- No AppImage removal action yet; Apps without embedded update information
-  remain listed with **No update source**
+- Apps without embedded update information remain listed with **No update
+  source**
 
 Pinned snapshots do not disable an app’s own updater. For self-updating apps,
 take the snapshot before triggering the app’s in-app update, and keep that
@@ -182,6 +188,8 @@ castor --json appimage update /path/to/Example.AppImage
 castor --json appimage snapshot /path/to/Example.AppImage
 castor --json appimage restore --no-pause /path/to/Example.AppImage
 castor --json appimage rollback --no-pause /path/to/Example.AppImage
+castor --json appimage remove /path/to/Example.AppImage
+castor --json appimage remove --keep-snapshots /path/to/Example.AppImage
 castor --json appimage pause /path/to/Example.AppImage
 castor --json appimage resume /path/to/Example.AppImage
 castor --json flatpak list
@@ -204,6 +212,8 @@ automatic timer skip paused and running apps.
 `appimage restore` restores it, while `appimage rollback` restores the
 automatic previous-version snapshot. Both snapshot and restore accept any local
 AppImage path, including files not yet integrated into Castor.
+`appimage remove` moves the AppImage to Trash, removes its desktop entry and
+icon, and deletes its snapshots unless `--keep-snapshots` is given.
 
 Legacy automation flags (`--list-appimages`, `--check-appimage-updates`,
 `--update-appimages`, and `--install-appimage`) remain supported. See
@@ -321,7 +331,6 @@ Not implemented:
 - Installing or removing RPM packages and layered packages
 - Searching remote Fedora/RPM Fusion repositories
 - Installing or removing Flatpaks
-- Removing AppImages
 - Update checking for AppImages without embedded GitHub/zsync update
   information
 - Repository management
@@ -330,10 +339,10 @@ Not implemented:
 - An automated VM integration job in CI
 
 The in-app write paths are system update staging and policy changes, system
-Flatpak updates, AppImage installation/update/rollback/pause, and the session
-reboot. The package also installs the automatic Flatpak and AppImage update
-timers described above. Installing or removing packages and Flatpaks remains
-read-only in the GUI, and AppImage removal is not implemented.
+Flatpak updates, AppImage installation/update/snapshot/restore/rollback/pause/
+removal, and the session reboot. The package also installs the automatic
+Flatpak and AppImage update timers described above. Installing or removing
+packages and Flatpaks remains read-only in the GUI.
 
 ## Data sources
 
@@ -511,8 +520,9 @@ capture time the shell displayed:
 - 9 AppImages discovered from existing desktop integrations without Gear Lever
 - 1 available image update, 4 AppImage updates, and 3 Flatpak updates
 
-The native AppImage install, snapshot, update, restore, rollback, and pause
-paths were exercised in an isolated home directory using real AppImage copies:
+The native AppImage install, snapshot, update, restore, rollback, pause, and
+removal paths were exercised in an isolated home directory using real AppImage
+copies:
 
 - ArtCraft installed with a generated launcher and icon; the native scanner
   found it with its desktop version and GitHub update source.
@@ -523,6 +533,9 @@ paths were exercised in an isolated home directory using real AppImage copies:
 - Rollback restored the exact original SHA-1 and set the per-app pause flag.
 - A scheduled update skipped the paused app; a manual update resumed it and
   cleared the pause.
+- Removal refused a running copy, moved the AppImage to Trash, removed its
+  desktop entry and icon, and deleted snapshots/state; `--keep-snapshots` left
+  the snapshot and state in place.
 - Flatpak update checks returned the host's three system updates; the
   user-scope update path ran as a verified no-op. The system Flatpak update
   path goes through the authenticated helper and was not triggered on this
@@ -539,15 +552,14 @@ The test suite covers rpm-ostree deployment JSON, layered package
 classification, Flatpak columns, update-check output, automatic-update policy
 parsing, helper policy editing, staged-deployment detection, AppImage
 update-info and zsync parsing, desktop `Exec` rewriting, AppImage state,
-wildcard matching, safe naming, and backward-compatible AppImage state loading:
-20 tests total.
+wildcard matching, safe naming, backward-compatible AppImage state loading, and
+AppImage drop-path parsing: 21 tests total.
 
 ## Next steps
 
 1. Add package layering and repository management.
 2. Add Flatpak install/remove actions.
-3. Add AppImage removal and optional update-source management beyond embedded
-   GitHub/zsync metadata.
+3. Add optional update-source management beyond embedded GitHub/zsync metadata.
 4. Add an automated VM test that installs the RPM and exercises the existing
    and new D-Bus/Polkit helper actions in CI.
 
@@ -556,5 +568,5 @@ wildcard matching, safe naming, and backward-compatible AppImage state loading:
 - App ID: `org.siriusos.Castor`
 - Binaries: `castor`, `castor-helper`
 - COPR package: `sirius-os-software`
-- Version: `0.6.1`
+- Version: `0.6.2`
 - License: MIT

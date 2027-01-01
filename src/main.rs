@@ -231,6 +231,7 @@ enum AppImageOperation {
     Rollback,
     Snapshot,
     RestoreSaved,
+    Remove,
     Pause,
     Resume,
 }
@@ -375,7 +376,7 @@ fn cli_appimage(arguments: &[String], json: bool) -> glib::ExitCode {
     match command {
         "help" | "--help" | "-h" => {
             println!(
-                "Usage: castor [--json] appimage <list|check|install|update|snapshot|restore|rollback|pause|resume> [options] [paths]\n\n\
+                "Usage: castor [--json] appimage <list|check|install|update|snapshot|restore|rollback|pause|resume|remove> [options] [paths]\n\n\
                  Commands:\n  \
                  list                         List installed AppImages\n  \
                  check                        Check all AppImages for updates\n  \
@@ -386,7 +387,8 @@ fn cli_appimage(arguments: &[String], json: bool) -> glib::ExitCode {
                  restore [--no-pause] <path>...\n                               Restore pinned snapshots (pause by default)\n  \
                  rollback [--no-pause] <path>...\n                               Restore previous-version snapshots\n  \
                  pause <path>...              Pause automatic updates\n  \
-                 resume <path>...             Resume automatic updates"
+                 resume <path>...             Resume automatic updates\n  \
+                 remove [--keep-snapshots] <path>...\n                               Move to Trash and remove integration"
             );
             glib::ExitCode::SUCCESS
         }
@@ -442,6 +444,31 @@ fn cli_appimage(arguments: &[String], json: bool) -> glib::ExitCode {
                         }))
                     } else {
                         for path in restored {
+                            println!("{path}");
+                        }
+                        glib::ExitCode::SUCCESS
+                    }
+                }
+                Err(error) => cli_error(json, &error),
+            }
+        }
+        "remove" => {
+            let keep_snapshots = arguments
+                .iter()
+                .any(|argument| argument == "--keep-snapshots");
+            let paths = cli_path_arguments(&arguments[1..]);
+            if paths.is_empty() {
+                return cli_error(json, "appimage remove requires at least one path");
+            }
+            match appimages::remove_appimages(&paths, !keep_snapshots) {
+                Ok(removed) => {
+                    if json {
+                        cli_json(serde_json::json!({
+                            "removed": removed,
+                            "snapshots_deleted": !keep_snapshots,
+                        }))
+                    } else {
+                        for path in removed {
                             println!("{path}");
                         }
                         glib::ExitCode::SUCCESS
@@ -846,7 +873,7 @@ fn print_cli_help() {
     println!(
         "Castor {}\n\n\
          Usage:\n  \
-         castor [--json] appimage <list|check|install|update|snapshot|restore|rollback|pause|resume> ...\n  \
+         castor [--json] appimage <list|check|install|update|snapshot|restore|rollback|pause|resume|remove> ...\n  \
          castor [--json] flatpak <list|check|update> ...\n  \
          castor [--json] status\n  \
          castor [--json] system <check|stage|reboot|policy> ...\n  \
@@ -886,6 +913,49 @@ fn open_appimage_files(application: &adw::Application, files: &[gio::File], _hin
     } else {
         activate(application);
     }
+}
+
+fn dropped_appimage_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("appimage"))
+}
+
+fn dropped_appimages_from_file_list(value: &glib::Value) -> Vec<PathBuf> {
+    let Some(files) = value.get::<gtk::gdk::FileList>().ok() else {
+        return Vec::new();
+    };
+    files
+        .files()
+        .into_iter()
+        .filter_map(|file| file.path())
+        .filter(|path| dropped_appimage_file(path))
+        .collect()
+}
+
+fn dropped_appimages_from_text(value: &glib::Value) -> Vec<PathBuf> {
+    let Some(text) = value.get::<String>().ok() else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let path = if line.starts_with("file://") {
+            gio::File::for_uri(line).path()
+        } else {
+            let path = PathBuf::from(line);
+            path.is_absolute().then_some(path)
+        };
+        if let Some(path) = path.filter(|path| dropped_appimage_file(path)) {
+            paths.push(path);
+        }
+    }
+    paths
 }
 
 fn action_row(title: &str, subtitle: &str) -> adw::ActionRow {
@@ -1114,6 +1184,10 @@ impl Ui {
         );
         appimage_actions_menu.append(Some("Pause selected updates"), Some("win.appimage-pause"));
         appimage_actions_menu.append(Some("Resume selected updates"), Some("win.appimage-resume"));
+        appimage_actions_menu.append(
+            Some("Remove selected AppImages…"),
+            Some("win.appimage-remove"),
+        );
         let appimage_menu_button = gtk::MenuButton::new();
         appimage_menu_button.set_icon_name("open-menu-symbolic");
         appimage_menu_button.set_tooltip_text(Some("AppImage actions"));
@@ -1431,6 +1505,12 @@ impl Ui {
             }
         });
         let weak = Rc::downgrade(self);
+        add_window_action(&self.window, "appimage-remove", move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.prompt_appimage_remove();
+            }
+        });
+        let weak = Rc::downgrade(self);
         add_window_action(&self.window, "flatpak-check", move || {
             if let Some(ui) = weak.upgrade() {
                 ui.start_flatpak_update_check();
@@ -1442,6 +1522,50 @@ impl Ui {
                 ui.start_flatpak_update();
             }
         });
+
+        let file_drop_target = gtk::DropTarget::new(
+            gtk::gdk::FileList::static_type(),
+            gtk::gdk::DragAction::COPY,
+        );
+        file_drop_target.set_preload(true);
+        file_drop_target.connect_accept(|_, _| true);
+        let weak = Rc::downgrade(self);
+        file_drop_target.connect_drop(move |_, value, _, _| {
+            let paths = dropped_appimages_from_file_list(value);
+            if paths.is_empty() {
+                if let Some(ui) = weak.upgrade() {
+                    ui.appimage_status_row
+                        .set_subtitle("Drop AppImage files to install");
+                }
+                return false;
+            }
+            if let Some(ui) = weak.upgrade() {
+                ui.queue_appimage_install(paths);
+            }
+            true
+        });
+        self.window.add_controller(file_drop_target);
+
+        let text_drop_target = gtk::DropTarget::new(glib::Type::STRING, gtk::gdk::DragAction::COPY);
+        text_drop_target.set_preload(true);
+        text_drop_target
+            .connect_accept(|_, drop| drop.formats().contain_mime_type("text/uri-list"));
+        let weak = Rc::downgrade(self);
+        text_drop_target.connect_drop(move |_, value, _, _| {
+            let paths = dropped_appimages_from_text(value);
+            if paths.is_empty() {
+                if let Some(ui) = weak.upgrade() {
+                    ui.appimage_status_row
+                        .set_subtitle("Drop AppImage files to install");
+                }
+                return false;
+            }
+            if let Some(ui) = weak.upgrade() {
+                ui.queue_appimage_install(paths);
+            }
+            true
+        });
+        self.window.add_controller(text_drop_target);
 
         application.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
         application.set_accels_for_action("win.quit", &["<Control>q"]);
@@ -1600,6 +1724,63 @@ impl Ui {
                 result,
             });
         });
+    }
+
+    fn prompt_appimage_remove(self: &Rc<Self>) {
+        let paths = self.selected_appimage_paths();
+        if paths.is_empty() {
+            self.appimage_status_row
+                .set_subtitle("Select one or more AppImages first");
+            return;
+        }
+        if self.appimage_busy.get() {
+            return;
+        }
+        let dialog = adw::MessageDialog::new(
+            Some(&self.window),
+            Some("Move selected AppImages to Trash?"),
+            Some(
+                "The selected AppImage files will be moved to Trash. Their Castor desktop entries and icons will be removed. Close running AppImages before continuing.",
+            ),
+        );
+        dialog.set_modal(true);
+        let delete_snapshots =
+            gtk::CheckButton::with_label("Also delete saved and rollback snapshots");
+        delete_snapshots.set_active(true);
+        delete_snapshots.set_margin_top(12);
+        dialog.set_extra_child(Some(&delete_snapshots));
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("remove", "Move to Trash");
+        dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+        dialog.set_close_response("cancel");
+        dialog.set_default_response(Some("cancel"));
+
+        let weak = Rc::downgrade(self);
+        let checkbox_for_response = delete_snapshots.clone();
+        dialog.connect_response(None, move |dialog, dialog_response| {
+            let delete_snapshots = checkbox_for_response.is_active();
+            dialog.close();
+            if dialog_response != "remove" {
+                return;
+            }
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if !ui.begin_appimage_busy("Moving selected AppImages to Trash…") {
+                return;
+            }
+            let paths = paths.clone();
+            let sender = ui.sender.clone();
+            thread::spawn(move || {
+                let result = appimages::remove_appimages(&paths, delete_snapshots)
+                    .map(|removed| format!("Removed {} AppImage(s)", removed.len()));
+                let _ = sender.send(Event::AppImageOperation {
+                    operation: AppImageOperation::Remove,
+                    result,
+                });
+            });
+        });
+        dialog.present();
     }
 
     fn set_selected_appimages_paused(self: &Rc<Self>, paused: bool) {
@@ -1772,6 +1953,22 @@ impl Ui {
         }
     }
 
+    fn queue_appimage_install(self: &Rc<Self>, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        PENDING_APPIMAGE_FILES.with(|slot| slot.borrow_mut().extend(paths));
+        if let Some(row) = self.sidebar_list.row_at_index(3) {
+            self.sidebar_list.select_row(Some(&row));
+        }
+        if self.appimage_busy.get() {
+            self.appimage_status_row
+                .set_subtitle("AppImage installation queued");
+        } else {
+            self.install_pending_appimage_files();
+        }
+    }
+
     fn finish_appimage_check(
         self: &Rc<Self>,
         result: Result<Vec<appimages::AppImageUpdate>, String>,
@@ -1820,6 +2017,7 @@ impl Ui {
                     AppImageOperation::Rollback => "AppImage rollback failed",
                     AppImageOperation::Snapshot => "AppImage snapshot failed",
                     AppImageOperation::RestoreSaved => "AppImage restore failed",
+                    AppImageOperation::Remove => "AppImage removal failed",
                     AppImageOperation::Pause | AppImageOperation::Resume => {
                         "AppImage update policy failed"
                     }
@@ -2932,6 +3130,58 @@ mod theme_overlay_tests {
             Some(dark)
         );
         assert!(find_theme_directory_overlay_in(&theme_dirs, "../Sweet-Test", false).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod appimage_drop_tests {
+    use super::{dropped_appimages_from_file_list, dropped_appimages_from_text};
+    use gtk4::gio;
+    use gtk4::glib;
+    use gtk4::prelude::*;
+    use std::path::PathBuf;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "castor-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn appimage_drop_payloads_keep_only_appimages() {
+        let root = temp_dir("drop");
+        let appimage = root.join("Demo.AppImage");
+        let text = root.join("notes.txt");
+        std::fs::write(&appimage, b"appimage").unwrap();
+        std::fs::write(&text, b"text").unwrap();
+        let uri = gio::File::for_path(&appimage).uri().to_string();
+
+        let text_value = glib::Value::from(format!("{uri}\r\n{}\r\n", text.to_string_lossy()));
+        assert_eq!(
+            dropped_appimages_from_text(&text_value),
+            vec![appimage.clone()]
+        );
+
+        let file_list = gtk4::gdk::FileList::from_array(&[
+            gio::File::for_path(&appimage),
+            gio::File::for_path(&text),
+        ]);
+        let file_list_value = glib::Value::from(file_list);
+        assert_eq!(
+            dropped_appimages_from_file_list(&file_list_value),
+            vec![appimage]
+        );
+
+        let plain_text = glib::Value::from("not a file".to_string());
+        assert!(dropped_appimages_from_text(&plain_text).is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

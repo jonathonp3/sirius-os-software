@@ -9,8 +9,8 @@
     <name>Sirius OS</name>
   </developer>
   <description>
-    <p>Castor is the native Software Management app for Sirius OS. It reads the current BlueBuild/rpm-ostree image and package state, lists installed RPM packages and Flatpaks, manages system updates and automatic-upgrade policies through a confined privileged helper, and installs, updates, snapshots, rolls back, and pauses AppImages natively without Gear Lever.</p>
-    <p>Flatpak update checks and manual updates are available in the GUI. A headless command interface with JSON output exposes inventory, Flatpak, AppImage, and system update operations to agents.</p>
+    <p>Castor is the native Software Management app for Sirius OS. It reads the current BlueBuild/rpm-ostree image and package state, lists installed RPM packages and Flatpaks, manages system updates and automatic-upgrade policies through a confined privileged helper, and installs, updates, snapshots, rolls back, pauses, and removes AppImages natively without Gear Lever.</p>
+    <p>Flatpak update checks and manual updates are available in the GUI. AppImage files can be dropped onto the window to install them. A headless command interface with JSON output exposes inventory, Flatpak, AppImage, and system update operations to agents.</p>
   </description>
   <launchable type="desktop-id">org.siriusos.Castor.desktop</launchable>
   <provides>
@@ -22,6 +22,12 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-software</url>
   <releases>
+    <release version="0.6.2" date="2027-01-01">
+      <description>
+        <p>Add Remove Selected AppImages: move managed AppImages to Trash, remove their Castor desktop entries and icons, and delete saved and rollback snapshots with an option to keep them.</p>
+        <p>Add drag-and-drop AppImage installation on the Castor window and expose removal through the agent CLI.</p>
+      </description>
+    </release>
     <release version="0.6.1" date="2027-01-01">
       <description>
         <p>Add pinned saved AppImage snapshots, separate from automatic previous-version rollback snapshots. Save or restore a snapshot from the AppImage menu or with the new agent CLI commands.</p>
